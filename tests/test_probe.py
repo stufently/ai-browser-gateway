@@ -816,6 +816,134 @@ class ScraplingAdapterTests(unittest.TestCase):
         scrapling.fetchers = fetchers
         return {"scrapling": scrapling, "scrapling.fetchers": fetchers}
 
+    class _CfGatePage:
+        def __init__(self, body, *, documents=(), frame_urls=()):
+            self.body = body
+            self.content = Mock(return_value=body)
+            self.documents = documents
+            self.main_frame = self
+            self.frames = [self, *(types.SimpleNamespace(url=url) for url in frame_urls)]
+            self.url = "https://target.invalid/"
+            self.listeners = {}
+
+        def on(self, event, callback):
+            self.listeners[event] = callback
+
+        def remove_listener(self, event, callback):
+            del self.listeners[event]
+
+    def _start_cf_gate_adapter(self, *, detected=None, with_solver=True):
+        class Session:
+            def __init__(self, **kwargs):
+                self.solver_calls = []
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                pass
+
+            def fetch(self, url, *, page_setup, solve_cloudflare, **kwargs):
+                page = self.page
+                page_setup(page)
+                status = 200
+                for status, headers in page.documents:
+                    response = types.SimpleNamespace(
+                        request=types.SimpleNamespace(resource_type="document"),
+                        frame=page.main_frame, status=status, headers=headers,
+                    )
+                    page.listeners["response"](response)
+                if solve_cloudflare and hasattr(self, "_cloudflare_solver"):
+                    self._cloudflare_solver(page)
+                return types.SimpleNamespace(status=status, url=url, body=page.body)
+
+        class SessionWithSolver(Session):
+            @staticmethod
+            def _detect_cloudflare(content):
+                if isinstance(detected, Exception):
+                    raise detected
+                return detected
+
+            def _cloudflare_solver(self, page, _attempts=0):
+                self.solver_calls.append((page, _attempts))
+                return page
+
+        session_cls = SessionWithSolver if with_solver else Session
+        adapter = self.probe.ScraplingAdapter()
+        with patch.dict(sys.modules, self._fake_modules(session_cls)):
+            adapter.start()
+        self.addCleanup(adapter.close)
+        return adapter
+
+    def test_scrapling_cf_gate_skips_solver_without_cloudflare(self):
+        clean = "<html><p>Real content</p></html>"
+        jsd = '<script src="/cdn-cgi/challenge-platform/scripts/jsd/main.js"></script>'
+        adapter = self._start_cf_gate_adapter()
+        for body, status in ((clean, 200), (jsd, 200), (clean, 403)):
+            with self.subTest(body=body, status=status):
+                page = self._CfGatePage(body, documents=((status, {}),))
+                adapter.session.page = page
+                result = adapter.navigate(page.url)
+                self.assertEqual(adapter.session.solver_calls, [])
+                self.assertEqual(result["body"], body)
+                self.assertEqual(result["status"], status)
+
+    def test_scrapling_cf_gate_calls_solver_on_cloudflare(self):
+        clean = "<html><p>Real content</p></html>"
+        interstitial = (ROOT / "tests/fixtures/cf_interstitial_200body_403.html").read_text()
+        marked = self._CfGatePage(
+            clean, documents=((302, {}), (200, {"cf-mitigated": "challenge"})),
+        )
+        cases = (
+            ("body", self._CfGatePage(interstitial), None),
+            ("header", marked, None),
+            ("embedded", self._CfGatePage(clean), "embedded"),
+            ("frame", self._CfGatePage(
+                clean, frame_urls=("https://challenges.cloudflare.com/widget",)), None),
+            ("widget", self._CfGatePage('<div class="cf-turnstile" data-sitekey="x">'), None),
+        )
+        for signal, page, detected in cases:
+            with self.subTest(signal=signal):
+                adapter = self._start_cf_gate_adapter(detected=detected)
+                adapter.session.page = page
+                adapter.navigate(page.url)
+                self.assertEqual(adapter.session.solver_calls, [(page, 0)])
+
+        adapter = self._start_cf_gate_adapter()
+        adapter.session.page = marked
+        adapter.navigate(marked.url)
+        unmarked = self._CfGatePage(clean)
+        adapter.session.page = unmarked
+        adapter.navigate(unmarked.url)
+        self.assertEqual(adapter.session.solver_calls, [(marked, 0)])
+
+    def test_scrapling_cf_gate_delegates_retries_and_errors(self):
+        clean = "<html><p>Real content</p></html>"
+        adapter = self._start_cf_gate_adapter()
+        page = self._CfGatePage(clean)
+        self.assertIs(adapter.session._cloudflare_solver(page, _attempts=1), page)
+        self.assertEqual(adapter.session.solver_calls, [(page, 1)])
+        page.content.assert_not_called()
+
+        for failure in ("content", "detector"):
+            with self.subTest(failure=failure):
+                error = RuntimeError(f"{failure} unavailable")
+                adapter = self._start_cf_gate_adapter(
+                    detected=error if failure == "detector" else None,
+                )
+                page = self._CfGatePage(clean)
+                if failure == "content":
+                    page.content.side_effect = error
+                adapter.session.page = page
+                adapter.navigate(page.url)
+                self.assertEqual(adapter.session.solver_calls, [(page, 0)])
+
+        adapter = self._start_cf_gate_adapter(with_solver=False)
+        adapter.session.page = self._CfGatePage(clean)
+        result = adapter.navigate(adapter.session.page.url)
+        self.assertEqual(result["body"], clean)
+        self.assertFalse(hasattr(adapter.session, "_cloudflare_solver"))
+
     def test_scrapling_requests_cloudflare_solver(self):
         captured = {}
 
@@ -1753,7 +1881,7 @@ class DockerDescriptorTests(unittest.TestCase):
 
     def test_patchright_and_playwright_versions_are_pinned(self):
         for provider, pin in (("patchright", "patchright==1.64.4"),
-                              ("playwright", "playwright==1.64.1")):
+                              ("playwright", "playwright==1.65.2")):
             with self.subTest(provider=provider):
                 self.assertIn(f'"{pin}"', self.dockerfile(provider))
 

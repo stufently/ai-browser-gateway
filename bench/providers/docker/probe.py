@@ -1849,6 +1849,43 @@ def _scrapling_has_clearance(response: Any, final_url: str) -> bool:
     return False
 
 
+_SCRAPLING_CF_RULES = frozenset({
+    "header_cf_mitigated",
+    "body_cf_challenges_host",
+    "body_cf_chl_opt",
+    "body_cf_chl",
+    "body_cf_challenge_platform",
+    "body_just_a_moment",
+})
+
+
+def _scrapling_needs_cf_solver(
+    page: Any, recorded_docs: list[tuple[int | None, Any]] | None, detector: Any,
+) -> bool:
+    try:
+        content = page.content()
+    except Exception:
+        return True
+
+    status, headers = recorded_docs[-1] if recorded_docs else (None, None)
+    _, markers = detect_challenge(status, headers, content)
+    if not _SCRAPLING_CF_RULES.isdisjoint(markers):
+        return True
+
+    try:
+        if callable(detector) and detector(content) is not None:
+            return True
+    except Exception:
+        return True
+
+    text = content.lower()
+    return "cf-turnstile" in text or "cf_turnstile" in text or any(
+        frame.url.startswith(("https://challenges.cloudflare.com/",
+                              "http://challenges.cloudflare.com/"))
+        for frame in page.frames
+    )
+
+
 class ScraplingAdapter:
     version = "unknown"
     solve_cloudflare = True
@@ -1878,6 +1915,18 @@ class ScraplingAdapter:
         if self._relay is not None:
             self._cancel_auth = _cancel_auth_handler()
         self.session = StealthySession(**options)
+        self._recorded_docs: list[tuple[int | None, Any]] | None = None
+        original = getattr(self.session, "_cloudflare_solver", None)
+        if callable(original):
+            detector = getattr(type(self.session), "_detect_cloudflare", None)
+
+            def _solve_cloudflare_if_needed(page: Any, _attempts: int = 0) -> Any:
+                # The solver calls itself through the session on retries.
+                if _attempts > 0 or _scrapling_needs_cf_solver(page, self._recorded_docs, detector):
+                    return original(page, _attempts)
+                return None
+
+            self.session._cloudflare_solver = _solve_cloudflare_if_needed
         self.session.__enter__()
 
     def navigate(self, url: str) -> dict[str, Any]:
@@ -1906,9 +1955,11 @@ class ScraplingAdapter:
 
         hooked: list[tuple[Any, Any]] = []
         fetch_kwargs["page_setup"] = _page_setup
+        self._recorded_docs = recorded_docs
         try:
             response = self.session.fetch(url, **fetch_kwargs)
         finally:
+            self._recorded_docs = None
             # Scrapling reuses its page across fetches: drop our listener so
             # later navigations do not keep recording into a stale list.
             for hooked_page, callback in hooked:
