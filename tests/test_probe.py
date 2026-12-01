@@ -817,6 +817,15 @@ class ScraplingAdapterTests(unittest.TestCase):
         return {"scrapling": scrapling, "scrapling.fetchers": fetchers}
 
     class _CfGatePage:
+        class Request:
+            resource_type = "document"
+
+            def __init__(self, frame):
+                self.frame = frame
+
+            def is_navigation_request(self):
+                return True
+
         def __init__(self, body, *, documents=(), frame_urls=(), after_wait=None):
             self.body = body
             self.status = 200
@@ -843,24 +852,31 @@ class ScraplingAdapterTests(unittest.TestCase):
 
         def redirect(self, body):
             self.url = "https://target.invalid/final"
+            self.set_body(body)
+
+        def set_body(self, body):
             self.body = body
             self.content.return_value = body
 
-        def emit_navigation(self, event):
+        def start_navigation(self):
+            request = self.Request(self.main_frame)
+            self.emit_navigation("request", request)
+            return request
+
+        def emit_navigation(self, event, request):
             callback = self.listeners.get(event)
             if callback is not None:
-                callback(types.SimpleNamespace(
-                    is_navigation_request=lambda: True, frame=self.main_frame,
-                ))
+                callback(request)
 
-        def emit_document(self, status, headers):
+        def emit_document(self, request, status, headers):
             self.status = status
             self.listeners["response"](types.SimpleNamespace(
-                request=types.SimpleNamespace(resource_type="document"),
-                frame=self.main_frame, status=status, headers=headers,
+                request=request, frame=request.frame, status=status, headers=headers,
             ))
 
-    def _start_cf_gate_adapter(self, *, detected=None, with_solver=True):
+    def _start_cf_gate_adapter(
+        self, *, detected=None, with_solver=True, response_status=None, response_headers=None,
+    ):
         class Session:
             def __init__(self, **kwargs):
                 self.solver_calls = []
@@ -875,11 +891,15 @@ class ScraplingAdapterTests(unittest.TestCase):
                 page = self.page
                 page_setup(page)
                 for status, headers in page.documents:
-                    page.emit_navigation("request")
-                    page.emit_document(status, headers)
+                    request = page.start_navigation()
+                    page.emit_document(request, status, headers)
+                    page.emit_navigation("requestfinished", request)
                 if solve_cloudflare and hasattr(self, "_cloudflare_solver"):
                     self._cloudflare_solver(page)
-                return types.SimpleNamespace(status=page.status, url=page.url, body=page.body)
+                return types.SimpleNamespace(
+                    status=page.status if response_status is None else response_status,
+                    url=page.url, body=page.body, headers=response_headers,
+                )
 
         class SessionWithSolver(Session):
             @staticmethod
@@ -990,23 +1010,28 @@ class ScraplingAdapterTests(unittest.TestCase):
         marked = "<html><title>Just a moment...</title></html>"
 
         def request(page):
-            page.emit_navigation("request")
+            page.pending_request = page.start_navigation()
 
         def respond(page):
-            page.emit_document(200, {})
+            page.emit_document(page.pending_request, 200, {})
+            page.emit_navigation("requestfinished", page.pending_request)
 
         def fail(page):
-            page.emit_navigation("requestfailed")
+            page.emit_navigation("requestfailed", page.pending_request)
+
+        def reload(page):
+            request(page)
+            respond(page)
 
         cases = (
-            ("static", {}, 4, False),
-            ("redirect to CF", {2: lambda page: page.redirect(marked)}, 2, True),
-            ("redirect to clean", {2: lambda page: page.redirect(clean)}, 6, False),
-            ("same URL document", {3: respond}, 7, False),
-            ("pending navigation", {2: request, 5: respond}, 9, False),
-            ("failed navigation", {2: request, 5: fail}, 9, False),
+            ("static", {}, 4, False, 5),
+            ("redirect to CF", {2: lambda page: page.redirect(marked)}, 2, True, 3),
+            ("redirect to clean", {2: lambda page: page.redirect(clean)}, 6, False, 7),
+            ("same URL document", {3: reload}, 7, False, 8),
+            ("pending navigation", {2: request, 5: respond}, 9, False, 7),
+            ("failed navigation", {2: request, 5: fail}, 8, False, 6),
         )
-        for label, after_wait, waits, solve in cases:
+        for label, after_wait, waits, solve, content_reads in cases:
             with self.subTest(label=label):
                 adapter = self._start_cf_gate_adapter()
                 page = self._CfGatePage(clean, after_wait=after_wait)
@@ -1014,6 +1039,7 @@ class ScraplingAdapterTests(unittest.TestCase):
                 adapter.navigate(page.url)
                 self.assertEqual(page.waits, [250] * waits)
                 self.assertEqual(adapter.session.solver_calls, [(page, 0)] if solve else [])
+                self.assertEqual(page.content.call_count, content_reads)
                 self.assertEqual(page.listeners, {})
 
         for remaining in (0.5, TimeoutError("budget exceeded")):
@@ -1027,6 +1053,7 @@ class ScraplingAdapterTests(unittest.TestCase):
                     adapter.navigate(page.url)
                 self.assertEqual(page.waits, [])
                 self.assertEqual(adapter.session.solver_calls, [])
+                page.content.assert_not_called()
 
     def test_scrapling_cf_gate_content_errors_are_bounded(self):
         clean = "<html><p>Real content</p></html>"
@@ -1039,6 +1066,78 @@ class ScraplingAdapterTests(unittest.TestCase):
                 adapter.navigate(page.url)
                 self.assertEqual(page.waits, [250] * waits)
                 self.assertEqual(adapter.session.solver_calls, [(page, 0)] if solve else [])
+
+    def test_scrapling_cf_gate_counts_navigation_by_request_identity(self):
+        def fail_after_response(page):
+            request = page.start_navigation()
+            page.emit_document(request, 200, {})
+            page.emit_navigation("requestfailed", request)
+
+        adapter = self._start_cf_gate_adapter()
+        page = self._CfGatePage(
+            "<html><p>Real content</p></html>",
+            after_wait={1: fail_after_response, 2: self._CfGatePage.start_navigation},
+        )
+        adapter.session.page = page
+        adapter.navigate(page.url)
+        self.assertEqual(adapter.session.solver_calls, [])
+        self.assertEqual(page.waits, [250] * 20)
+        self.assertEqual(page.content.call_count, 2)
+
+    def test_scrapling_cf_gate_waits_for_streamed_body(self):
+        clean = "<html><p>Real content</p></html>"
+
+        def receive_headers(page):
+            page.pending_request = page.start_navigation()
+            page.emit_document(page.pending_request, 200, {})
+
+        def finish_body(page):
+            page.set_body("<html><p>Real content __cf_chl</p></html>")
+            page.emit_navigation("requestfinished", page.pending_request)
+
+        adapter = self._start_cf_gate_adapter()
+        page = self._CfGatePage(clean, after_wait={1: receive_headers, 3: finish_body})
+        adapter.session.page = page
+        adapter.navigate(page.url)
+        self.assertEqual(adapter.session.solver_calls, [(page, 0)])
+        self.assertEqual(page.waits, [250] * 3)
+        self.assertEqual(page.content.call_count, 2)
+
+    def test_scrapling_skips_204_205_and_attachment_documents(self):
+        cases = (
+            (204, {"x-ignored": "204"}),
+            (205, {"x-ignored": "205"}),
+            (200, {"Content-Disposition": "  Attachment; filename=x "}),
+        )
+        for status, headers in cases:
+            with self.subTest(status=status, headers=headers):
+                adapter = self._start_cf_gate_adapter(
+                    response_status=200, response_headers={"x-scrapling": "fallback"},
+                )
+                page = self._CfGatePage(
+                    "<html><p>Real content</p></html>",
+                    documents=((200, {"x-final": "1"}), (status, headers)),
+                )
+                adapter.session.page = page
+                result = adapter.navigate(page.url)
+                self.assertEqual(result["headers"], {"x-final": "1"})
+
+    def test_scrapling_cf_gate_respects_deadline(self):
+        cases = (
+            ("budget shrinks during wait", [1.2, 1.2, 0.9], [200], 1),
+            ("expired budget", [TimeoutError("budget exceeded")], [], 0),
+        )
+        for label, remaining, waits, content_reads in cases:
+            with self.subTest(label=label):
+                adapter = self._start_cf_gate_adapter()
+                page = self._CfGatePage("<html><p>Real content</p></html>")
+                deadline = types.SimpleNamespace(end=1, remaining_s=Mock(side_effect=remaining))
+                with patch.object(self.probe, "_DEADLINE", deadline):
+                    adapter.session._cloudflare_solver(page)
+                self.assertEqual(adapter.session.solver_calls, [])
+                self.assertEqual(page.waits, waits)
+                self.assertEqual(page.content.call_count, content_reads)
+                self.assertEqual(deadline.remaining_s.call_count, len(remaining))
 
     def test_scrapling_requests_cloudflare_solver(self):
         captured = {}

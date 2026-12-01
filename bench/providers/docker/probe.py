@@ -1890,11 +1890,20 @@ def _scrapling_needs_cf_solver(
 class _ScraplingNavigation:
     def __init__(self) -> None:
         self.documents: list[tuple[int | None, Any]] = []
-        self.requests = 0
-        self.failures = 0
+        self.pending_requests: set[Any] = set()
 
-    def snapshot(self, page: Any) -> tuple[str, int, int, int]:
-        return page.url, len(self.documents), self.requests, self.failures
+    def snapshot(self, page: Any) -> tuple[str, int]:
+        return page.url, len(self.documents)
+
+
+def _scrapling_remaining_ms() -> float:
+    deadline = _DEADLINE
+    if deadline is None or deadline.end is None:
+        return float("inf")
+    try:
+        return deadline.remaining_s() * 1000
+    except TimeoutError:
+        return 0
 
 
 def _scrapling_poll_for_cf(
@@ -1902,36 +1911,40 @@ def _scrapling_poll_for_cf(
 ) -> bool:
     if navigation is None:
         navigation = _ScraplingNavigation()
-    detected = _scrapling_needs_cf_solver(page, navigation.documents, detector)
-    if detected is True:
-        return True
+    if _scrapling_remaining_ms() < 1000:
+        return False
+    last_detection: bool | None = False
+    if not navigation.pending_requests:
+        last_detection = _scrapling_needs_cf_solver(page, navigation.documents, detector)
+        if last_detection is True:
+            return True
 
     previous = navigation.snapshot(page)
     quiet_steps = 0
     for _ in range(20):
-        deadline = _DEADLINE
-        if deadline is not None and deadline.end is not None:
-            try:
-                if deadline.remaining_s() < 1:
-                    return False
-            except TimeoutError:
-                return False
+        remaining_ms = _scrapling_remaining_ms()
+        if remaining_ms <= 1000:
+            return False
+        page.wait_for_timeout(min(250, remaining_ms - 1000))
 
-        page.wait_for_timeout(250)
-        detected = _scrapling_needs_cf_solver(page, navigation.documents, detector)
-        if detected is True:
-            return True
+        detected = None
+        if not navigation.pending_requests:
+            if _scrapling_remaining_ms() < 1000:
+                return False
+            detected = _scrapling_needs_cf_solver(page, navigation.documents, detector)
+            last_detection = detected
+            if detected is True:
+                return True
 
         current = navigation.snapshot(page)
-        _, documents, requests, failures = current
-        if detected is False and current == previous and requests <= documents + failures:
+        if detected is False and current == previous and not navigation.pending_requests:
             quiet_steps += 1
             if quiet_steps == 4:
                 return False
         else:
             quiet_steps = 0
         previous = current
-    return detected is None
+    return last_detection is None
 
 
 class ScraplingAdapter:
@@ -1994,30 +2007,37 @@ class ScraplingAdapter:
                 try:
                     if (response.request.resource_type == "document"
                             and response.frame is page.main_frame):
+                        status = response.status
+                        if status in (204, 205):
+                            return
                         # response.headers is synchronous (no reordering between
                         # handlers) and omits Set-Cookie, unlike all_headers().
-                        recorded_docs.append((response.status, response.headers))
+                        headers = response.headers
+                        if any(
+                            name.lower() == "content-disposition"
+                            and _header_value(value).strip().lower().startswith("attachment")
+                            for name, value in (headers or {}).items()
+                        ):
+                            return
+                        recorded_docs.append((status, headers))
                 except Exception:
                     pass
 
-            def _is_main_navigation(request: Any) -> bool:
-                try:
-                    return request.is_navigation_request() and request.frame is page.main_frame
-                except Exception:
-                    return False
-
             def _on_request(request: Any) -> None:
-                if _is_main_navigation(request):
-                    navigation.requests += 1
+                try:
+                    if request.is_navigation_request() and request.frame is page.main_frame:
+                        navigation.pending_requests.add(request)
+                except Exception:
+                    pass
 
-            def _on_request_failed(request: Any) -> None:
-                if _is_main_navigation(request):
-                    navigation.failures += 1
+            def _on_request_done(request: Any) -> None:
+                navigation.pending_requests.discard(request)
 
             for event, callback in (
                 ("response", _on_response),
                 ("request", _on_request),
-                ("requestfailed", _on_request_failed),
+                ("requestfinished", _on_request_done),
+                ("requestfailed", _on_request_done),
             ):
                 page.on(event, callback)
                 hooked.append((page, event, callback))
