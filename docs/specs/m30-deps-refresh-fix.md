@@ -432,6 +432,33 @@ Codex отклонил по пяти пунктам; постановщик пр
      `remaining_s()` бросает `TimeoutError` с самого начала → ни ожиданий, ни
      чтений, оригинал 0 раз.
 
+## Раунд 4 — только тесты: мутанты гейта
+
+Коммит исполнителя раунда 3 — `b55c82a`, принят по коду (машинная 12/12;
+находки Codex про клиентский переход на скачивание — записанные риски).
+Независимый мутационный прогон: убито 30 из 35, выжили 5 — дыры в ТЕСТАХ.
+**`bench/providers/docker/probe.py` не менять** (AC-113 сверяет его blob
+`b1cbf9e01a96f966175b139e0dac1c051e91dd5d`); разрешён только
+`tests/test_probe.py`, класс `ScraplingAdapterTests`; новым коммитом.
+
+Пять новых тестов (черновик постановщика, проверенный на `b55c82a` и на
+всех мутантах, — `docs/specs/checks/m30fix_r4_tests.txt`, можно перенести
+дословно; фейки — существующие `_CfGatePage` и `_start_cf_gate_adapter`):
+
+| Тест | Сценарий и ожидания (на `b55c82a`) | Мутант, который он убивает |
+|---|---|---|
+| `test_scrapling_cf_gate_navigation_started_during_read_is_not_quiet` | второе чтение `content()` само запускает навигацию главного фрейма (событие `request`), `requestfinished` — после 2-го ожидания: оригинал 0 раз, ровно 5 ожиданий по 250, `content()` 6 раз | M1: спокойный шаг без `not navigation.pending_requests` (4 ожидания) |
+| `test_scrapling_cf_gate_deadline_boundaries` | прямой вызов обёртки, `remaining_s` списком (дополнен повторами, чтобы мутант ловился проверкой, а не исчерпанием Mock): вход 0,9 и вход `TimeoutError` → ожиданий нет, `content()` 0, `remaining_s` 1 раз; 1,2 затем 0,9 и 1,2 затем ровно 1,0 → ожиданий нет, `content()` 1, `remaining_s` 2 раза | M2: в цикле `<= 1000` → `< 0`; M2b: `<= 1000` → `< 1000`; M6: нет проверки на входе |
+| `test_scrapling_cf_gate_first_read_waits_for_pending_navigation` | фейковый `fetch` запускает навигацию без завершения до вызова решателя, тело с `__cf_chl`, `requestfinished` после 2-го ожидания: оригинал `[(page, 0)]`, ожидания `[250, 250]`, `content()` 1 раз | M3: первое чтение без проверки незавершённых запросов |
+| `test_scrapling_cf_gate_forgets_navigation_after_fetch` | `navigate` оставляет висящий запрос (после 1-го ожидания), затем прямой вызов обёртки на странице с `__cf_chl`: оригинал ровно `[(marked, 0)]`, у неё ожиданий нет | M4: в `finally` нет `self._navigation = None` |
+| `test_scrapling_cf_gate_ignores_child_frame_requests` | после 1-го ожидания `request` дочернего фрейма без завершения: оригинал 0 раз, ровно 4 ожидания по 250, `content()` 5 раз | M5: в `_on_request` нет `request.frame is page.main_frame` |
+
+Точные замены мутантов — в `docs/specs/checks/m30fix_mutants.py`
+(владеет постановщик): копирует `bench/` и `tests/` во временный каталог,
+без мутанта пять тестов проходят, на каждом мутанте свой тест падает
+провалом проверки (`FAILED (failures=N)` без `errors=`). Черновик
+постановщика: `ok`.
+
 ## Критерии приёмки
 
 Порядок прогона — по номерам: AC-105, AC-107 и AC-111 гоняют образ one-shot
@@ -452,7 +479,7 @@ Codex отклонил по пяти пунктам; постановщик пр
 - **AC-107.** Стенды M29, M27 и M26 на новом образе one-shot:
   `bash -c 'docker image inspect abg-m30-oneshot:test >/dev/null && for p in patchright scrapling; do o=$(ABG_STAND_IMAGE=abg-m30-oneshot:test bash docs/specs/checks/m29_stand.sh $p); r=$?; printf "m29 %s: %s\n" "$p" "$o"; test $r = 0 && test "$o" = ok || exit 1; done && for s in relay frame sw socks auth tls refuse; do o=$(ABG_STAND_IMAGE=abg-m30-oneshot:test bash docs/specs/checks/m27_stand.sh $s); r=$?; printf "m27 %s: %s\n" "$s" "$o"; test $r = 0 && test "$o" = ok || exit 1; done && for s in http socks compat; do o=$(ABG_STAND_IMAGE=abg-m30-oneshot:test bash docs/specs/checks/m26_stand.sh $s); r=$?; printf "m26 %s: %s\n" "$s" "$o"; test $r = 0 && test "$o" = ok || exit 1; done'`
 - **AC-108.** Стенды и чекеры не изменены, чекеры M24, M25 и M27 печатают ok:
-  `bash -c 'printf "%s\n" "a92dd6e7ffa446540acc4d26ed073853d64fcede4b855ccd2f2fcc2016e23533  docs/specs/checks/m24_cf_detector.py" "087f0534692c114e7358c72ddaa974639d5c8398c250ef13592e1f2cafe76b2d  docs/specs/checks/m25_turnstile_click.py" "934e6b16c590b021fa0fb51c5d07edaadc108e503d81dd9f86a1507ade9a287f  docs/specs/checks/m26_proxy_ladder.py" "7b150645988eac20ea43e78909fc2cab6e7a53c18d91e2f0b807e5a1367fd00e  docs/specs/checks/m26_stand.sh" "79cfb736d9eb73c0a107670c29b1e8e0de9b1ed983d525c47743970fec7f6074  docs/specs/checks/m26_target.py" "86449844e45d1b2ea7e3bdadd6caeca0c2a349a2719f04a052d82238e55f6fcc  docs/specs/checks/m27_proxy_relay.py" "5220a6f903e48f7200bd409d934363cbc18797199e56cb89e70529ddedc168ae  docs/specs/checks/m27_stand.sh" "c657ac0d254fa65fcbeb837b039964f00ec5be45bd59c9a3741c667a462877a0  docs/specs/checks/m27_target.py" "d460c4f50d7022dcbeb152db48c3f8750f78871fed9a0010a97f62dc50a2f4b7  docs/specs/checks/m29_stand.sh" "4b339d3f0c37b2c950abb1e20b68784612addcf35dbeadccc1f3f9ab22f01cc6  docs/specs/checks/m30_flags.py" "21c1df245cea8f4cb14e987d717f63f556dfd6d1b86c245e04e119a6eedf8d5b  docs/specs/checks/m30_image_lock.py" "a705cd28d544b0681420cdc73b31781debf6aef3870736c4d19a9703db2df1e4  docs/specs/checks/m30_images.sh" "5e9ac757cded61eaac6fa08f63d68bb4844bbef7033df50bcd1e23fc52563a54  docs/specs/checks/m30_pins.py" "754bb7c6ca9b7c611188a5404d0fa6b9319be013da81ac2e452fdef18ae5a990  docs/specs/checks/m31_stand.py" "86d4df1c06840b90b80fdfc123bc6955d752f4905cc5fcf33763d91f9104ed41  docs/specs/checks/m31_stand.sh" "8943be04c6c216de4ff3e1672bbd1426ce2b3e2fc3b16c6806c1f1c13fcb6eba  docs/specs/checks/m30fix_browsers.py" "b49c1951022db9710336ec3d2b0e8a7b1aff58788a6640aece21af372e0696c0  docs/specs/checks/m30fix_images.sh" "a9ff8bca46c3dd59a88e489ac4aec483da53306804e6acef2a64310cba111557  docs/specs/checks/m30fix_pins.py" "4c0677c638484a010577b3ea35ef8a04387a8f0bedad0e185c013c28efae0544  docs/specs/checks/m30fix_stand.sh" "5464afb6ee8451ef7b0bf672da5f2428f837239cf2d48dd3ad9460387677047a  docs/specs/checks/m30fix_target.py" | sha256sum -c --quiet && for c in m24_cf_detector m25_turnstile_click m27_proxy_relay; do test "$(docker run --rm --network none --user 1002:1002 -v "$PWD":/work:ro -w /work -e HOME=/tmp -e PYTHONDONTWRITEBYTECODE=1 python:3.14.7-slim-bookworm@sha256:82bc3c539b8813ada9d68c63b40158fa002f7f33de9bf3312a3dfdc0620dff56 timeout 300 python3 docs/specs/checks/$c.py)" = ok || exit 1; done'`
+  `bash -c 'printf "%s\n" "a92dd6e7ffa446540acc4d26ed073853d64fcede4b855ccd2f2fcc2016e23533  docs/specs/checks/m24_cf_detector.py" "087f0534692c114e7358c72ddaa974639d5c8398c250ef13592e1f2cafe76b2d  docs/specs/checks/m25_turnstile_click.py" "934e6b16c590b021fa0fb51c5d07edaadc108e503d81dd9f86a1507ade9a287f  docs/specs/checks/m26_proxy_ladder.py" "7b150645988eac20ea43e78909fc2cab6e7a53c18d91e2f0b807e5a1367fd00e  docs/specs/checks/m26_stand.sh" "79cfb736d9eb73c0a107670c29b1e8e0de9b1ed983d525c47743970fec7f6074  docs/specs/checks/m26_target.py" "86449844e45d1b2ea7e3bdadd6caeca0c2a349a2719f04a052d82238e55f6fcc  docs/specs/checks/m27_proxy_relay.py" "5220a6f903e48f7200bd409d934363cbc18797199e56cb89e70529ddedc168ae  docs/specs/checks/m27_stand.sh" "c657ac0d254fa65fcbeb837b039964f00ec5be45bd59c9a3741c667a462877a0  docs/specs/checks/m27_target.py" "d460c4f50d7022dcbeb152db48c3f8750f78871fed9a0010a97f62dc50a2f4b7  docs/specs/checks/m29_stand.sh" "4b339d3f0c37b2c950abb1e20b68784612addcf35dbeadccc1f3f9ab22f01cc6  docs/specs/checks/m30_flags.py" "21c1df245cea8f4cb14e987d717f63f556dfd6d1b86c245e04e119a6eedf8d5b  docs/specs/checks/m30_image_lock.py" "a705cd28d544b0681420cdc73b31781debf6aef3870736c4d19a9703db2df1e4  docs/specs/checks/m30_images.sh" "5e9ac757cded61eaac6fa08f63d68bb4844bbef7033df50bcd1e23fc52563a54  docs/specs/checks/m30_pins.py" "754bb7c6ca9b7c611188a5404d0fa6b9319be013da81ac2e452fdef18ae5a990  docs/specs/checks/m31_stand.py" "86d4df1c06840b90b80fdfc123bc6955d752f4905cc5fcf33763d91f9104ed41  docs/specs/checks/m31_stand.sh" "8943be04c6c216de4ff3e1672bbd1426ce2b3e2fc3b16c6806c1f1c13fcb6eba  docs/specs/checks/m30fix_browsers.py" "b49c1951022db9710336ec3d2b0e8a7b1aff58788a6640aece21af372e0696c0  docs/specs/checks/m30fix_images.sh" "8965da772b045384d59ea600df5e8782650d6ea226dd9f1a66fe6f32379701a9  docs/specs/checks/m30fix_mutants.py" "a9ff8bca46c3dd59a88e489ac4aec483da53306804e6acef2a64310cba111557  docs/specs/checks/m30fix_pins.py" "635d5b9add7ad927aed59bce81daf9b4d9a0874a516039e7d2f19494e49a812d  docs/specs/checks/m30fix_r4_tests.txt" "4c0677c638484a010577b3ea35ef8a04387a8f0bedad0e185c013c28efae0544  docs/specs/checks/m30fix_stand.sh" "5464afb6ee8451ef7b0bf672da5f2428f837239cf2d48dd3ad9460387677047a  docs/specs/checks/m30fix_target.py" | sha256sum -c --quiet && for c in m24_cf_detector m25_turnstile_click m27_proxy_relay; do test "$(docker run --rm --network none --user 1002:1002 -v "$PWD":/work:ro -w /work -e HOME=/tmp -e PYTHONDONTWRITEBYTECODE=1 python:3.14.7-slim-bookworm@sha256:82bc3c539b8813ada9d68c63b40158fa002f7f33de9bf3312a3dfdc0620dff56 timeout 300 python3 docs/specs/checks/$c.py)" = ok || exit 1; done'`
 - **AC-109.** Вне разрешённых путей дерево равно main, результаты M30 вне четырёх файлов фикса не изменены, файлы фикса изменены, дерево чистое:
   `bash -c 'M=8b25b223f0f21d1165c87446b60518e74c0424d7; git cat-file -e "$M^{commit}" && git merge-base --is-ancestor 0ed4376d58559256576aec453876971dd235f37f HEAD && git diff --quiet origin/main HEAD -- docs/specs && git diff --quiet "$M" HEAD -- deploy/Dockerfile.oneshot deploy/Dockerfile deploy/oneshot-constraints.txt "bench/providers/docker/Dockerfile.*" ":(exclude)bench/providers/docker/Dockerfile.playwright" bench/providers/docker/constraints ":(exclude)bench/providers/docker/constraints/playwright.txt" tests/test_service.py && for f in bench/providers/docker/probe.py bench/providers/docker/Dockerfile.playwright bench/providers/docker/constraints/playwright.txt tests/test_probe.py; do test -n "$(git diff --name-only "$M" HEAD -- "$f")" || exit 1; done && b=$(git merge-base HEAD origin/main) && git diff --quiet "$b" HEAD -- . ":(exclude)deploy/Dockerfile.oneshot" ":(exclude)deploy/Dockerfile" ":(exclude)deploy/oneshot-constraints.txt" ":(exclude)bench/providers/docker/Dockerfile.*" ":(exclude)bench/providers/docker/constraints" ":(exclude)bench/providers/docker/probe.py" ":(exclude)tests/test_probe.py" ":(exclude)tests/test_service.py" && test "$(git ls-tree --name-only HEAD bench/providers/docker/constraints/ | tr "\n" " ")" = "bench/providers/docker/constraints/curl_cffi.txt bench/providers/docker/constraints/patchright.txt bench/providers/docker/constraints/playwright.txt bench/providers/docker/constraints/scrapling.txt " && test -z "$(git status --porcelain -- . ":(exclude)report.json" ":(exclude)report-blocked.md")"'`
 - **AC-110.** Тесты раунда 2: одиночный маркер, опрос до успокоения страницы, ограничение ошибок content:
@@ -461,6 +488,8 @@ Codex отклонил по пяти пунктам; постановщик пр
   `bash -c 'o=$(bash docs/specs/checks/m30fix_stand.sh redirect); r=$?; printf "%s\n" "$o"; test $r = 0 && test "$o" = ok'`
 - **AC-112.** Тесты раунда 3: учёт навигаций по идентичности запроса, стриминг тела, 204/205/скачивание, дедлайн:
   `bash -c 'docker run --rm --network none --user 1002:1002 -v "$PWD":/work:ro -w /work -e HOME=/tmp -e PYTHONDONTWRITEBYTECODE=1 -e PYTHONHASHSEED=0 python:3.14.7-slim-bookworm@sha256:82bc3c539b8813ada9d68c63b40158fa002f7f33de9bf3312a3dfdc0620dff56 python3 -m unittest -v tests.test_probe.ScraplingAdapterTests.test_scrapling_cf_gate_counts_navigation_by_request_identity tests.test_probe.ScraplingAdapterTests.test_scrapling_cf_gate_waits_for_streamed_body tests.test_probe.ScraplingAdapterTests.test_scrapling_skips_204_205_and_attachment_documents tests.test_probe.ScraplingAdapterTests.test_scrapling_cf_gate_respects_deadline'`
+- **AC-113.** Пять тестов раунда 4 проходят, каждый убивает свой мутант, проба не изменена:
+  `bash -c 'test "$(git rev-parse HEAD:bench/providers/docker/probe.py)" = b1cbf9e01a96f966175b139e0dac1c051e91dd5d && o=$(docker run --rm --network none --user 1002:1002 -v "$PWD":/work:ro -w /work -e HOME=/tmp -e PYTHONDONTWRITEBYTECODE=1 -e PYTHONHASHSEED=0 python:3.14.7-slim-bookworm@sha256:82bc3c539b8813ada9d68c63b40158fa002f7f33de9bf3312a3dfdc0620dff56 python3 docs/specs/checks/m30fix_mutants.py); r=$?; printf "%s\n" "$o"; test $r = 0 && test "$o" = ok'`
 
 Соответствие критериям M30 (по номерам 1–10 из её спеки): 1 → AC-101;
 2 → AC-102 (заменён: пин playwright образа playwright меняется намеренно);
@@ -495,6 +524,12 @@ origin`, `git rebase origin/main`; коммиты исполнителя сох�
 (тестов нет). Иное — blocker с выводом. Затем гейт, `_page_setup` и тесты,
 AC-112, AC-110, AC-101; AC-103; затем все AC-101…AC-112 по номерам.
 
+**Раунд 4.** Спека перенесена тем же способом (`git fetch origin`,
+`git rebase origin/main`; коммиты исполнителя сохранены, `b55c82a` теперь под
+новым хэшем). До правки: AC-113 печатает `FAIL: без мутанта тесты раунда 4 не
+прошли …` (тестов нет). Затем тесты, AC-113, AC-101; затем все
+AC-101…AC-113 по номерам (стенды и образы — как в раунде 3; `probe.py` тот же).
+
 ## Авторевью
 
 Перекрёстное ревью проводит постановщик при приёмке. Исполнитель обёртку ревью
@@ -503,8 +538,8 @@ AC-112, AC-110, AC-101; AC-103; затем все AC-101…AC-112 по номе�
 
 ## Контракт отчёта
 
-`report.json` в корне клона, untracked, перезаписать целиком: ровно 12
-записей AC-101…AC-112 (после раунда 3 — все заново прогнанные на финальном
+`report.json` в корне клона, untracked, перезаписать целиком: ровно 13
+записей AC-101…AC-113 (после раунда 4 — все заново прогнанные на финальном
 коммите), `command` посимвольно из этой спеки:
 
 ```json
