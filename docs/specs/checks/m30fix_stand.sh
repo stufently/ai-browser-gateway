@@ -17,6 +17,11 @@
 #              в stderr есть; /redir-clean (50 мс) с --budget-ms 7000: rc 0,
 #              status 200, текст «m30fix clean page», строки решателя нет,
 #              elapsed_ms <= 3500.
+#              Раунд 3: /go → /stream?late=2400 (вторая часть HTML с `__cf_chl`
+#              приходит через 2,4 с после заголовков) с --budget-ms 20000: rc 0,
+#              строка решателя есть; /redir-cf?to=2500 с --budget-ms 1500: rc 0,
+#              status 200, err пуст, elapsed_ms <= 1700 (в режиме cold elapsed_ms
+#              уже включает запуск браузера).
 # playwright — образ провайдера (ABG_STAND_IMAGE, по умолчанию abg-m30-playwright:test):
 #              chrome и chrome-headless-shell >= 156.0.8078.47 и равны browsers.json;
 #              проба читает /clean напрямую и через http-прокси с паролем.
@@ -29,6 +34,7 @@ GOST=gogost/gost:3.3.3@sha256:f266f957c6e4f8d433ed23202a5745fa4969d08f3f0ef034fb
 FIXED=156.0.8078.47
 FAST_MS=3000
 REDIR_MS=3500
+BUDGET_TOTAL_MS=1700
 SOLVER_LOG="No Cloudflare challenge found."
 id="m30fix-$$-$RANDOM"
 work=$(mktemp -d)
@@ -82,6 +88,17 @@ redirect)
         grep -qF "$SOLVER_LOG" "$work/cf$n.err" \
             || fail "$path: решатель scrapling не вызван: $(tail -c 300 "$work/cf$n.err")"
     done
+    rc=$(probe "/go?u=%2Fstream%3Flate%3D2400" 20000 stream)
+    [ "$rc" = 0 ] || fail "/stream: rc $rc: $(head -c 300 "$work/stream.json") $(tail -c 300 "$work/stream.err")"
+    jq -e '.status == 200 and (.text | contains("m30fix stream start"))' "$work/stream.json" >/dev/null \
+        || fail "/stream: $(jq -c '{status,err,elapsed_ms,text:(.text[0:40])}' "$work/stream.json" 2>&1 | head -c 300)"
+    grep -qF "$SOLVER_LOG" "$work/stream.err" \
+        || fail "/stream: решатель scrapling не вызван (маркер в поздней части HTML пропущен)"
+    rc=$(probe "/redir-cf?to=2500" 1500 budget)
+    [ "$rc" = 0 ] || fail "budget: rc $rc: $(head -c 300 "$work/budget.json") $(tail -c 300 "$work/budget.err")"
+    jq -e --argjson m "$BUDGET_TOTAL_MS" '.status == 200 and .err == "" and (.elapsed_ms | type) == "number" and .elapsed_ms <= $m' \
+        "$work/budget.json" >/dev/null \
+        || fail "budget: проба вышла за бюджет 1500 мс или вернула ошибку: $(jq -c '{status,err,startup_ms,elapsed_ms}' "$work/budget.json" 2>&1 | head -c 300)"
     rc=$(probe "/redir-clean" 7000 rclean)
     [ "$rc" = 0 ] || fail "/redir-clean: rc $rc: $(head -c 300 "$work/rclean.json") $(tail -c 300 "$work/rclean.err")"
     jq -e --argjson m "$REDIR_MS" '.status == 200 and (.text | contains("m30fix clean page")) and (.elapsed_ms | type) == "number" and .elapsed_ms <= $m' \
