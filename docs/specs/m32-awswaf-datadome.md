@@ -3,13 +3,17 @@
 ## Шапка и где работать
 
 Репозиторий ai-browser-gateway, 01.12.2026. Спеку написали до приёмки
-двух предыдущих вех: исправления обновления зависимостей и Client Hints.
-Все три правят `bench/providers/docker/probe.py`, поэтому эта веха
-запускается только после приёмки обеих.
+двух предыдущих вех: исправления обновления зависимостей (M30) и Client
+Hints (M31). Все три правят `bench/providers/docker/probe.py`; обе вехи
+приняты и влиты в `main`, BASE стоит после них. Номера строк ниже сверены
+с BASE.
 
-BASE_SHA: (постановщик вписывает при запуске, после приёмки вехи Client Hints; тот же sha стоит в AC-009 вместо BASE_M32)
+BASE_SHA: 206dbb803ec325da17bf7a38f7225fa26357403d (тот же sha стоит в AC-009)
 
-Образ живых критериев: (постановщик вписывает вместо IMAGE_M32 в AC-005…AC-008 тег или дайджест one-shot, собранного на BASE; на хосте он должен быть до запуска)
+Образ живых критериев: `abg-m32-oneshot:base` (локальный, ID
+`sha256:f562238e30f951412eee66171c8a9044ec08cf4936a545854a3704447f889ead`):
+one-shot, собранный постановщиком из `deploy/Dockerfile.oneshot` дерева
+BASE. Он уже есть на хосте; код вехи монтируется поверх него в AC-005…AC-008.
 
 Клон делается от вершины `main` не раньше BASE_SHA и только через
 `make_clone.sh`: критерий границ считает дифф от
@@ -58,27 +62,27 @@ git pull в клоне не делать; push в origin запрещён, ра�
 one-shot 0.1.9 (`sha256:1b371cfb…3ca0`).
 
 - **Существующий код** (прочитаны тела функций):
-  - `detect_challenge(status, headers, body)` (`probe.py`, ~540) — чистая
+  - `detect_challenge(status, headers, body)` (`probe.py`, ~607) — чистая
     функция. `headers` бывает `None` или словарём, имена сводятся к нижнему
     регистру (`folded`). Порядок решений такой: вердикт заголовка
     `cf-mitigated`, затем `body_enough` (Cloudflare), затем виджет капчи
     при `captcha_confirmed`, затем Qrator, PX, Akamai, затем статус
     403/429, иначе `none`. Возвращаемые имена правил:
     `body_names + captcha_names (+ имя вендора)`.
-  - `_header_value(raw)` (~511) берёт первый элемент списка или кортежа и
+  - `_header_value(raw)` (~578) берёт первый элемент списка или кортежа и
     приводит его к `str`.
-  - `RULE_PROVENANCE` (~350): у каждого имени правила есть провенанс.
+  - `RULE_PROVENANCE` (~417): у каждого имени правила есть провенанс.
     Тесты `RuleProvenanceTests` проверяют, что множество имён совпадает с
     перечисленным, что указанная фикстура существует и что правило
     `assumed` в одиночку вердикт не решает.
   - Заголовки у ступеней. curl_cffi передаёт заголовки ответа. Patchright
-    (`PlaywrightAdapter.navigate`, ~1528) передаёт заголовки последнего
+    (`PlaywrightAdapter.navigate`, ~1597) передаёт заголовки последнего
     документа главного фрейма (`_normalize_headers(latest.headers)`) и
     зовёт `_await_reload`, если `latest is not response` или вердикт
-    `javascript_required`. `_await_reload` (~1632) ждёт до
+    `javascript_required`. `_await_reload` (~1701) ждёт до
     `JS_CHALLENGE_WAIT_MS` (15 с), пока вердикт нового документа не
     перестанет быть `javascript_required`; не дождался — `err:
-    javascript_required`. Scrapling (~1883) берёт заголовки последнего
+    javascript_required`. Scrapling (`ScraplingAdapter.navigate`, ~2062) берёт заголовки последнего
     документа, если его статус совпал. Иначе берёт заголовки ответа
     scrapling, а это заголовки ПЕРВОГО ответа цепочки (M24), то есть они
     могут быть устаревшими. `detect_challenge(status, None, body)`
@@ -107,7 +111,7 @@ one-shot 0.1.9 (`sha256:1b371cfb…3ca0`).
   (30 расхождений, первое — `aws challenge 202 + заголовки`), а все его контрольные (отрицательные) проверки уже
   проходят: они стерегут регрессию.
 - **Эталон постановщика** (черновая копия вне репо по правилам ниже):
-  чекер вехи печатает `ok`, полный сьют 927 тестов зелёный после
+  чекер вехи печатает `ok`, полный сьют 961 тест зелёный после
   дописывания семи имён в тест провенанса, замороженные пробы зелёные,
   чекеры M24/M25/M27 печатают `ok`. Чекер границ `m32_scope.py` на эталоне
   `ok`; на копии с изменённым `JS_CHALLENGE_WAIT_MS`, `_await_reload` и
@@ -134,6 +138,14 @@ one-shot 0.1.9 (`sha256:1b371cfb…3ca0`).
     `rt:'i'` → `suspected`;
   - tripadvisor в этом прогоне отдал `rt:'i'` (в разведке был `rt:'c'`):
     вариант `rt` у одной цели меняется от запроса к запросу.
+- **Перепроверка на BASE (после M30/M31)**: эталон наложен на BASE без
+  конфликтов; чекер детектора на BASE — те же 30 расхождений, на эталоне
+  `ok`; сьют 961 тест, замороженные пробы, чекеры M24/M25/M27 и
+  `m32_scope.py` — зелёные. Живые AC-005…AC-008 на образе
+  `abg-m32-oneshot:base`, по одному прогону: все rc 0 (imdb — patchright
+  `200` за 3,6 с; uitinvlaanderen — `405 captcha` → `human`; tripadvisor
+  отдал `rt:'i'` → `suspected` → браузеры → `human`; cityline — `200`
+  первой ступенью).
 
 Предположения (честно):
 - Patchright проходит AWS challenge после ожидания перезагрузки. Это
@@ -289,7 +301,9 @@ Qrator. Вердикт заголовка `cf-mitigated`, `body_enough` и ви�
 - Спеки, чекеры и стенды (`docs/specs/**`), фикстуры `tests/fixtures/*` и
   их README: их положил постановщик, критерии сверяют sha256.
 - Остальной `probe.py`: адаптеры, `_await_reload`, `JS_CHALLENGE_WAIT_MS`,
-  клик Turnstile (M25), прокси (M26, M27, M29), Client Hints и сессии.
+  клик Turnstile (M25), прокси (M26, M27, M29), гейт решателя scrapling
+  (M30: `_scrapling_has_clearance`, `_scrapling_needs_cf_solver` и соседи),
+  Client Hints (M31) и сессии.
 - `bench/escalate.py`, `bench/runner/`, остальной `gateway/`, Dockerfile'ы,
   constraints, `deploy/`, `scripts/`, `README.md`, `docs/`, `TASKS.md`,
   `CHANGELOG.md`, `pyproject.toml`, `tests/probe_*.py`,
@@ -317,15 +331,15 @@ Qrator. Вердикт заголовка `cf-mitigated`, `body_enough` и ви�
 - **AC-004.** Тесты вехи используют все шесть новых фикстур и файл заголовков:
   `bash -c 'for f in awswaf_challenge_202 awswaf_captcha_405 awswaf_sdk_page_200 datadome_device_check_403 datadome_captcha_403 datadome_device_check_cf_jsd_403; do grep -q "$f.html" tests/test_detect.py || exit 1; done && grep -q waf_vendor_headers.json tests/test_detect.py && grep -q awswaf_challenge_202.html tests/test_probe.py && grep -q datadome_device_check_403.html tests/test_probe.py'`
 - **AC-005.** Живой замер AWS challenge: проба видит заглушку 202, лестница уходит из curl_cffi в patchright, исход patchright записан в note:
-  `bash -c 'd=$(mktemp -d) || exit 7; docker run --rm --init --user 1002:1002 -e ABG_PROVIDER=curl_cffi --entrypoint python3 -v "$PWD/bench/providers/docker/probe.py":/opt/abg/probe.py:ro IMAGE_M32 /opt/abg/probe.py https://www.imdb.com/title/tt0111161/ --content-only --budget-ms 30000 > "$d/p.json" || exit 5; jq -c "{status, challenge, challenge_markers}" "$d/p.json"; jq -e ".status == 202 and (.html | contains(\"gokuProps\") and contains(\"AwsWafIntegration\") and (contains(\"CaptchaScript.renderCaptcha\") | not))" "$d/p.json" >/dev/null || { echo "BLOCKED: цель не показала заглушку"; exit 3; }; jq -e ".challenge == \"javascript_required\" and (.challenge_markers | index(\"body_awswaf_challenge\") != null)" "$d/p.json" >/dev/null || { echo "FAIL: вердикт пробы"; exit 4; }; docker run --rm --init --user 1002:1002 -e ABG_SESSION_DIR= -v "$PWD/bench":/opt/abg-src/bench:ro -v "$PWD/gateway":/opt/abg-src/gateway:ro -v "$PWD/bench/providers/docker/probe.py":/opt/abg/probe.py:ro IMAGE_M32 https://www.imdb.com/title/tt0111161/ --budget-ms 90000 > "$d/out.json"; r=$?; test $r -le 1 || exit 6; jq -e ".attempts[0].provider == \"curl_cffi\" and .attempts[0].status == 202 and .attempts[0].challenge == \"javascript_required\" and .attempts[0].next_step == \"browser\" and .attempts[1].provider == \"patchright\" and (.ok == false or .provider != \"curl_cffi\")" "$d/out.json" && jq -c "{ok, provider, step, attempts: [.attempts[] | [.provider, .status, .challenge, .error_type, .next_step, .elapsed_ms]]}" "$d/out.json"'`
+  `bash -c 'd=$(mktemp -d) || exit 7; docker run --rm --init --user 1002:1002 -e ABG_PROVIDER=curl_cffi --entrypoint python3 -v "$PWD/bench/providers/docker/probe.py":/opt/abg/probe.py:ro abg-m32-oneshot:base /opt/abg/probe.py https://www.imdb.com/title/tt0111161/ --content-only --budget-ms 30000 > "$d/p.json" || exit 5; jq -c "{status, challenge, challenge_markers}" "$d/p.json"; jq -e ".status == 202 and (.html | contains(\"gokuProps\") and contains(\"AwsWafIntegration\") and (contains(\"CaptchaScript.renderCaptcha\") | not))" "$d/p.json" >/dev/null || { echo "BLOCKED: цель не показала заглушку"; exit 3; }; jq -e ".challenge == \"javascript_required\" and (.challenge_markers | index(\"body_awswaf_challenge\") != null)" "$d/p.json" >/dev/null || { echo "FAIL: вердикт пробы"; exit 4; }; docker run --rm --init --user 1002:1002 -e ABG_SESSION_DIR= -v "$PWD/bench":/opt/abg-src/bench:ro -v "$PWD/gateway":/opt/abg-src/gateway:ro -v "$PWD/bench/providers/docker/probe.py":/opt/abg/probe.py:ro abg-m32-oneshot:base https://www.imdb.com/title/tt0111161/ --budget-ms 90000 > "$d/out.json"; r=$?; test $r -le 1 || exit 6; jq -e ".attempts[0].provider == \"curl_cffi\" and .attempts[0].status == 202 and .attempts[0].challenge == \"javascript_required\" and .attempts[0].next_step == \"browser\" and .attempts[1].provider == \"patchright\" and (.ok == false or .provider != \"curl_cffi\")" "$d/out.json" && jq -c "{ok, provider, step, attempts: [.attempts[] | [.provider, .status, .challenge, .error_type, .next_step, .elapsed_ms]]}" "$d/out.json"'`
 - **AC-006.** Живой прогон AWS CAPTCHA: проба видит заглушку 405, лестница — одна попытка и сразу человеку:
-  `bash -c 'd=$(mktemp -d) || exit 7; docker run --rm --init --user 1002:1002 -e ABG_PROVIDER=curl_cffi --entrypoint python3 -v "$PWD/bench/providers/docker/probe.py":/opt/abg/probe.py:ro IMAGE_M32 /opt/abg/probe.py https://www.uitinvlaanderen.be/ --content-only --budget-ms 30000 > "$d/p.json" || exit 5; jq -c "{status, challenge, challenge_markers}" "$d/p.json"; jq -e ".status == 405 and (.html | contains(\"gokuProps\") and contains(\"AwsWafIntegration\") and contains(\"CaptchaScript.renderCaptcha\"))" "$d/p.json" >/dev/null || { echo "BLOCKED: цель не показала заглушку"; exit 3; }; jq -e ".challenge == \"captcha\" and (.challenge_markers | index(\"body_awswaf_captcha\") != null)" "$d/p.json" >/dev/null || { echo "FAIL: вердикт пробы"; exit 4; }; docker run --rm --init --user 1002:1002 -e ABG_SESSION_DIR= -v "$PWD/bench":/opt/abg-src/bench:ro -v "$PWD/gateway":/opt/abg-src/gateway:ro -v "$PWD/bench/providers/docker/probe.py":/opt/abg/probe.py:ro IMAGE_M32 https://www.uitinvlaanderen.be/ --budget-ms 90000 > "$d/out.json"; r=$?; test $r -le 1 || exit 6; jq -e "(.ok | not) and .step == \"human\" and .error_type == \"interactive_challenge\" and (.attempts | length) == 1 and .attempts[0].status == 405 and .attempts[0].challenge == \"captcha\"" "$d/out.json" && jq -c "{ok, provider, step, attempts: [.attempts[] | [.provider, .status, .challenge, .error_type, .next_step, .elapsed_ms]]}" "$d/out.json"'`
+  `bash -c 'd=$(mktemp -d) || exit 7; docker run --rm --init --user 1002:1002 -e ABG_PROVIDER=curl_cffi --entrypoint python3 -v "$PWD/bench/providers/docker/probe.py":/opt/abg/probe.py:ro abg-m32-oneshot:base /opt/abg/probe.py https://www.uitinvlaanderen.be/ --content-only --budget-ms 30000 > "$d/p.json" || exit 5; jq -c "{status, challenge, challenge_markers}" "$d/p.json"; jq -e ".status == 405 and (.html | contains(\"gokuProps\") and contains(\"AwsWafIntegration\") and contains(\"CaptchaScript.renderCaptcha\"))" "$d/p.json" >/dev/null || { echo "BLOCKED: цель не показала заглушку"; exit 3; }; jq -e ".challenge == \"captcha\" and (.challenge_markers | index(\"body_awswaf_captcha\") != null)" "$d/p.json" >/dev/null || { echo "FAIL: вердикт пробы"; exit 4; }; docker run --rm --init --user 1002:1002 -e ABG_SESSION_DIR= -v "$PWD/bench":/opt/abg-src/bench:ro -v "$PWD/gateway":/opt/abg-src/gateway:ro -v "$PWD/bench/providers/docker/probe.py":/opt/abg/probe.py:ro abg-m32-oneshot:base https://www.uitinvlaanderen.be/ --budget-ms 90000 > "$d/out.json"; r=$?; test $r -le 1 || exit 6; jq -e "(.ok | not) and .step == \"human\" and .error_type == \"interactive_challenge\" and (.attempts | length) == 1 and .attempts[0].status == 405 and .attempts[0].challenge == \"captcha\"" "$d/out.json" && jq -c "{ok, provider, step, attempts: [.attempts[] | [.provider, .status, .challenge, .error_type, .next_step, .elapsed_ms]]}" "$d/out.json"'`
 - **AC-007.** Живой прогон DataDome: вердикт пробы совпадает с rt из её же тела, лестница по вердикту своей первой попытки — captcha сразу человеку, suspected в patchright:
-  `bash -c 'd=$(mktemp -d) || exit 7; docker run --rm --init --user 1002:1002 -e ABG_PROVIDER=curl_cffi --entrypoint python3 -v "$PWD/bench/providers/docker/probe.py":/opt/abg/probe.py:ro IMAGE_M32 /opt/abg/probe.py https://www.tripadvisor.com/ --content-only --budget-ms 30000 > "$d/p.json" || exit 5; jq -c "{status, challenge, challenge_markers}" "$d/p.json"; jq -e ".status == 403 and (.html | contains(\"captcha-delivery.com\") and contains(\"var dd=\") and ([contains(\"\u0027rt\u0027:\u0027c\u0027\"), contains(\"\u0027rt\u0027:\u0027i\u0027\")] | map(select(.)) | length) == 1)" "$d/p.json" >/dev/null || { echo "BLOCKED: цель не показала заглушку"; exit 3; }; jq -e "if (.html | contains(\"\u0027rt\u0027:\u0027c\u0027\")) then .challenge == \"captcha\" and (.challenge_markers | index(\"body_datadome_captcha\") != null) else .challenge == \"suspected\" and (.challenge_markers | index(\"body_datadome_device_check\") != null) end" "$d/p.json" >/dev/null || { echo "FAIL: вердикт пробы"; exit 4; }; docker run --rm --init --user 1002:1002 -e ABG_SESSION_DIR= -v "$PWD/bench":/opt/abg-src/bench:ro -v "$PWD/gateway":/opt/abg-src/gateway:ro -v "$PWD/bench/providers/docker/probe.py":/opt/abg/probe.py:ro IMAGE_M32 https://www.tripadvisor.com/ --budget-ms 90000 > "$d/out.json"; r=$?; test $r -le 1 || exit 6; jq -e ".attempts[0].status == 403 and ((.attempts[0].challenge == \"captcha\" and .attempts[0].next_step == \"human\" and (.attempts | length) == 1) or (.attempts[0].challenge == \"suspected\" and .attempts[0].next_step == \"browser\" and .attempts[1].provider == \"patchright\"))" "$d/out.json" && jq -c "{ok, provider, step, attempts: [.attempts[] | [.provider, .status, .challenge, .error_type, .next_step, .elapsed_ms]]}" "$d/out.json"'`
+  `bash -c 'd=$(mktemp -d) || exit 7; docker run --rm --init --user 1002:1002 -e ABG_PROVIDER=curl_cffi --entrypoint python3 -v "$PWD/bench/providers/docker/probe.py":/opt/abg/probe.py:ro abg-m32-oneshot:base /opt/abg/probe.py https://www.tripadvisor.com/ --content-only --budget-ms 30000 > "$d/p.json" || exit 5; jq -c "{status, challenge, challenge_markers}" "$d/p.json"; jq -e ".status == 403 and (.html | contains(\"captcha-delivery.com\") and contains(\"var dd=\") and ([contains(\"\u0027rt\u0027:\u0027c\u0027\"), contains(\"\u0027rt\u0027:\u0027i\u0027\")] | map(select(.)) | length) == 1)" "$d/p.json" >/dev/null || { echo "BLOCKED: цель не показала заглушку"; exit 3; }; jq -e "if (.html | contains(\"\u0027rt\u0027:\u0027c\u0027\")) then .challenge == \"captcha\" and (.challenge_markers | index(\"body_datadome_captcha\") != null) else .challenge == \"suspected\" and (.challenge_markers | index(\"body_datadome_device_check\") != null) end" "$d/p.json" >/dev/null || { echo "FAIL: вердикт пробы"; exit 4; }; docker run --rm --init --user 1002:1002 -e ABG_SESSION_DIR= -v "$PWD/bench":/opt/abg-src/bench:ro -v "$PWD/gateway":/opt/abg-src/gateway:ro -v "$PWD/bench/providers/docker/probe.py":/opt/abg/probe.py:ro abg-m32-oneshot:base https://www.tripadvisor.com/ --budget-ms 90000 > "$d/out.json"; r=$?; test $r -le 1 || exit 6; jq -e ".attempts[0].status == 403 and ((.attempts[0].challenge == \"captcha\" and .attempts[0].next_step == \"human\" and (.attempts | length) == 1) or (.attempts[0].challenge == \"suspected\" and .attempts[0].next_step == \"browser\" and .attempts[1].provider == \"patchright\"))" "$d/out.json" && jq -c "{ok, provider, step, attempts: [.attempts[] | [.provider, .status, .challenge, .error_type, .next_step, .elapsed_ms]]}" "$d/out.json"'`
 - **AC-008.** Живой контроль: проба видит настоящую страницу 200 с SDK AWS, лестница принимает её первой ступенью:
-  `bash -c 'd=$(mktemp -d) || exit 7; docker run --rm --init --user 1002:1002 -e ABG_PROVIDER=curl_cffi --entrypoint python3 -v "$PWD/bench/providers/docker/probe.py":/opt/abg/probe.py:ro IMAGE_M32 /opt/abg/probe.py https://www.cityline.com/ --content-only --budget-ms 30000 > "$d/p.json" || exit 5; jq -c "{status, challenge, challenge_markers}" "$d/p.json"; jq -e ".status == 200 and (.html | contains(\"captcha-sdk.awswaf.com\")) and (.html | contains(\"gokuProps\") | not)" "$d/p.json" >/dev/null || { echo "BLOCKED: цель не показала заглушку"; exit 3; }; jq -e ".challenge == \"none\"" "$d/p.json" >/dev/null || { echo "FAIL: вердикт пробы"; exit 4; }; docker run --rm --init --user 1002:1002 -e ABG_SESSION_DIR= -v "$PWD/bench":/opt/abg-src/bench:ro -v "$PWD/gateway":/opt/abg-src/gateway:ro -v "$PWD/bench/providers/docker/probe.py":/opt/abg/probe.py:ro IMAGE_M32 https://www.cityline.com/ --budget-ms 90000 > "$d/out.json"; r=$?; test $r -le 1 || exit 6; jq -e ".ok and .provider == \"curl_cffi\" and (.attempts | length) == 1 and .attempts[0].status == 200 and .attempts[0].challenge == \"none\"" "$d/out.json" && jq -c "{ok, provider, step, attempts: [.attempts[] | [.provider, .status, .challenge, .error_type, .next_step, .elapsed_ms]]}" "$d/out.json"'`
+  `bash -c 'd=$(mktemp -d) || exit 7; docker run --rm --init --user 1002:1002 -e ABG_PROVIDER=curl_cffi --entrypoint python3 -v "$PWD/bench/providers/docker/probe.py":/opt/abg/probe.py:ro abg-m32-oneshot:base /opt/abg/probe.py https://www.cityline.com/ --content-only --budget-ms 30000 > "$d/p.json" || exit 5; jq -c "{status, challenge, challenge_markers}" "$d/p.json"; jq -e ".status == 200 and (.html | contains(\"captcha-sdk.awswaf.com\")) and (.html | contains(\"gokuProps\") | not)" "$d/p.json" >/dev/null || { echo "BLOCKED: цель не показала заглушку"; exit 3; }; jq -e ".challenge == \"none\"" "$d/p.json" >/dev/null || { echo "FAIL: вердикт пробы"; exit 4; }; docker run --rm --init --user 1002:1002 -e ABG_SESSION_DIR= -v "$PWD/bench":/opt/abg-src/bench:ro -v "$PWD/gateway":/opt/abg-src/gateway:ro -v "$PWD/bench/providers/docker/probe.py":/opt/abg/probe.py:ro abg-m32-oneshot:base https://www.cityline.com/ --budget-ms 90000 > "$d/out.json"; r=$?; test $r -le 1 || exit 6; jq -e ".ok and .provider == \"curl_cffi\" and (.attempts | length) == 1 and .attempts[0].status == 200 and .attempts[0].challenge == \"none\"" "$d/out.json" && jq -c "{ok, provider, step, attempts: [.attempts[] | [.provider, .status, .challenge, .error_type, .next_step, .elapsed_ms]]}" "$d/out.json"'`
 - **AC-009.** Изменения только в разрешённых путях и функциях, старые тесты не тронуты, дерево чистое:
-  `bash -c 'git merge-base --is-ancestor BASE_M32 HEAD && b=$(git merge-base HEAD origin/main) && git diff --quiet "$b" HEAD -- . ":(exclude)bench/providers/docker/probe.py" ":(exclude)gateway/product.py" ":(exclude)tests/test_detect.py" ":(exclude)tests/test_probe.py" ":(exclude)tests/test_gateway_product.py" && for f in bench/providers/docker/probe.py gateway/product.py tests/test_detect.py tests/test_probe.py tests/test_gateway_product.py; do test -n "$(git diff --name-only "$b" HEAD -- "$f")" || exit 1; done && t=$(mktemp -d) && for f in bench/providers/docker/probe.py gateway/product.py tests/test_detect.py tests/test_probe.py tests/test_gateway_product.py; do mkdir -p "$t/$(dirname "$f")" && git show "BASE_M32:$f" > "$t/$f" || exit 1; done && test "$(docker run --rm --network none --user 1002:1002 -v "$PWD":/work:ro -v "$t":/base:ro -w /work -e HOME=/tmp -e PYTHONDONTWRITEBYTECODE=1 python:3.14.7-slim-bookworm@sha256:82bc3c539b8813ada9d68c63b40158fa002f7f33de9bf3312a3dfdc0620dff56 python3 docs/specs/checks/m32_scope.py /base)" = ok && test -z "$(git status --porcelain -- . ":(exclude)report.json" ":(exclude)report-blocked.md")"'`
+  `bash -c 'git merge-base --is-ancestor 206dbb803ec325da17bf7a38f7225fa26357403d HEAD && b=$(git merge-base HEAD origin/main) && git diff --quiet "$b" HEAD -- . ":(exclude)bench/providers/docker/probe.py" ":(exclude)gateway/product.py" ":(exclude)tests/test_detect.py" ":(exclude)tests/test_probe.py" ":(exclude)tests/test_gateway_product.py" && for f in bench/providers/docker/probe.py gateway/product.py tests/test_detect.py tests/test_probe.py tests/test_gateway_product.py; do test -n "$(git diff --name-only "$b" HEAD -- "$f")" || exit 1; done && t=$(mktemp -d) && for f in bench/providers/docker/probe.py gateway/product.py tests/test_detect.py tests/test_probe.py tests/test_gateway_product.py; do mkdir -p "$t/$(dirname "$f")" && git show "206dbb803ec325da17bf7a38f7225fa26357403d:$f" > "$t/$f" || exit 1; done && test "$(docker run --rm --network none --user 1002:1002 -v "$PWD":/work:ro -v "$t":/base:ro -w /work -e HOME=/tmp -e PYTHONDONTWRITEBYTECODE=1 python:3.14.7-slim-bookworm@sha256:82bc3c539b8813ada9d68c63b40158fa002f7f33de9bf3312a3dfdc0620dff56 python3 docs/specs/checks/m32_scope.py /base)" = ok && test -z "$(git status --porcelain -- . ":(exclude)report.json" ":(exclude)report-blocked.md")"'`
 
 Живые критерии (AC-005…AC-008) ходят в сеть с адреса хоста, и каждый
 устроен одинаково. Сначала диагностическая проба curl_cffi напрямую
@@ -360,7 +374,7 @@ AC-007 — `rt` пробы и вердикт первой попытки envelop
 
 До первой правки на свежем клоне:
 1. Первая половина AC-009:
-   `git merge-base --is-ancestor BASE_M32 HEAD && b=$(git merge-base HEAD origin/main) && git diff --quiet "$b" HEAD`
+   `git merge-base --is-ancestor 206dbb803ec325da17bf7a38f7225fa26357403d HEAD && b=$(git merge-base HEAD origin/main) && git diff --quiet "$b" HEAD`
    (rc 0 обязателен, иначе blocker).
 2. Чекер `m32_vendor_detector.py`: на BASE он обязан упасть, и первая
    строка вывода — `aws challenge 202 + заголовки: …`. Другой вывод — это
@@ -414,7 +428,7 @@ untracked или отличаются от `origin/main`, клон сделан 
 Остановиться и записать blocker с уликами в `report-blocked.md`, если:
 - первая половина AC-009 даёт не rc 0;
 - чекер на BASE падает не так, как описано;
-- образа IMAGE_M32 нет на хосте;
+- образа `abg-m32-oneshot:base` нет на хосте;
 - чекер требует поведения, противоречащего спеке;
 - существующий тест (кроме теста провенанса) падает из-за требования спеки;
 - нужна правка вне разрешённых файлов или функций.
