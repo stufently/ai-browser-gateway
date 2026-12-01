@@ -122,8 +122,9 @@ AC-109 сравнивает с ним дерево, поэтому приёмк�
   обычной странице с таким упоминанием дешевле пропущенной заглушки.
   Вердикты без признаков CF (`access_denied`, `rate_limited`, Qrator, Akamai,
   PerimeterX, капча без CF) решатель не вызывают.
-- **Отказ безопасный в сторону решателя:** `page.content()` бросил, или вызов
-  `_detect_cloudflare` бросил → вызвать оригинал.
+- **Отказ безопасный в сторону решателя:** вызов `_detect_cloudflare` бросил →
+  вызвать оригинал; `page.content()` бросил → см. «Раунд 2» (это признак
+  навигации; оригинал — если ошибка держится до потолка опроса).
 - **Повторы:** `_attempts > 0` → оригинал без проверки (рекурсия решателя идёт
   через обёртку).
 - **playwright в образе провайдера playwright → 1.65.2** + `libatomic1`.
@@ -208,10 +209,117 @@ AC-109 сравнивает с ним дерево, поэтому приёмк�
 Нельзя: push, pull, установки на хост, sudo, хостовый python в клоне,
 правка чужих контейнеров/сетей/образов.
 
+## Раунд 2 — короткий опрос вместо одного снимка
+
+Постановщик перенёс обновлённую спеку и стенды в клон так же, как в раунде 1:
+`git fetch origin` и `git rebase origin/main` ветки `m30-deps-refresh`; коммиты
+исполнителя (M30 и `9978d94`) переписаны поверх новой вершины `main`
+с тем же содержимым. Тег `m30-pre-rebase` (коммит M30 до первого переноса)
+остаётся, AC-109 не меняется.
+
+Приёмка коммита исполнителя `9978d94` (машинная 9/9) отклонена по ревью Codex:
+
+1. **Снимок промежуточной страницы.** Страница, которая через 50 мс после
+   `load` уходит скриптом на CF-проверку, в момент единственной проверки ещё
+   «Redirecting» без признаков → решатель пропущен, проба вернула промежуточный
+   200. Исходный решатель (опрос до 5 с) дожидался конечной страницы.
+   Воспроизведено постановщиком на `9978d94` (образ с этой пробой):
+   `m30fix_stand.sh redirect` → `FAIL: /redir-cf: вернулась промежуточная
+   страница: … "elapsed_ms":1372, "text":" Redirecting …"`.
+2. **Нет теста одиночного маркера.** Позитивный тест берёт HTML с несколькими
+   признаками; одиночный `__cf_chl` (`detect_challenge` → вердикт `none`, но
+   правило `body_cf_chl` сработало) не проверен.
+
+**Решение (координатор, дефолт): ограниченный опрос по шагам, без часов.**
+Функция гейта (топ-уровневая, рядом с `_scrapling_needs_cf_solver`; имя на
+выбор исполнителя) при `_attempts == 0`:
+
+- проверка признаков S1–S4 (как сейчас) даёт три исхода: «есть» → сразу
+  оригинал; «нет»; «ошибка» — `page.content()` бросил (идёт навигация);
+- первая проверка «есть» → оригинал. Иначе цикл не более **20 шагов**; шаг —
+  `page.wait_for_timeout(250)` (не `time.sleep`: в sync-API playwright ожидание
+  страницы прокачивает события), затем проверка признаков; «есть» → оригинал;
+- `_page_setup` дополнительно считает навигационные запросы главного фрейма:
+  `page.on("request", …)` и `page.on("requestfailed", …)` с условием
+  `request.is_navigation_request() and request.frame is page.main_frame`
+  (по образцу существующего `_on_response`; слушатели снимаются в `finally`
+  вместе с ним). Счётчики текущего `navigate` доступны гейту так же, как
+  `recorded_docs`;
+- состояние страницы — `(page.url, len(recorded_docs), запросы, отказы)`.
+  Навигация «в полёте», если запросов больше, чем `len(recorded_docs) + отказы`.
+  Шаг «спокойный», если проверка дала «нет», состояние не изменилось с
+  прошлого шага и навигации в полёте нет; иначе счётчик спокойных шагов
+  обнуляется;
+- перед каждым ожиданием: если у пробы задан дедлайн (`_DEADLINE`) и до него
+  меньше 1000 мс (или `remaining_s()` бросил `TimeoutError`) — пропуск без
+  ожидания (решатель всё равно не успел бы, а лестнице нужен остаток бюджета);
+- **4 спокойных шага подряд** → пропуск (`None`, оригинал не вызывать);
+- 20 шагов исчерпаны → оригинал, если последняя проверка дала «ошибка», иначе
+  пропуск.
+
+Итог: чистая статичная страница — ровно 4 ожидания по 250 мс; редирект в
+пределах ~1 с после предыдущего изменения ловится; потолок ~5 с, как у
+исходного опроса. Счёт шагами, а не `monotonic()`, — чтобы тесты были
+детерминированы (фейковый `wait_for_timeout` ничего не ждёт).
+**Принятая цена:** клиентский редирект, стартующий позже ~1 с спокойной
+страницы, не дожидается.
+
+Проверено постановщиком на черновике ровно с этим алгоритмом (образ
+one-shot M30 с подменённой пробой), `elapsed_ms`: `/clean` 1882–1992 (5
+прогонов, строки решателя нет); `/redir-clean` 2287–2316 (решателя нет);
+`/redir-cf` 6578, `/redir-cf?ms=700` 7030, `?ms=900` 6893 — итоговая страница
+`/cfmark`, решатель вызван; `/cfmark` 5889. С учётом навигационных
+запросов (второй черновик): `/clean` 1925–1980, `/redir-clean` 2329–2354,
+`/redir-cf?to=2500` (ответ конечной страницы задержан на 2,5 с) 8713 —
+решатель вызван. `m30fix_stand.sh scrapling` и `redirect` — `ok`; на образе с
+пробой `9978d94` — `FAIL: /redir-cf: вернулась промежуточная страница`.
+Замечено: в этом стеке (patchright + Google Chrome) `page.wait_for_timeout`
+во время незавершённой навигации возвращается только после её ответа; учёт
+запросов делает гейт независимым от этой особенности. Вариант с ограничением по часам и «ошибка `content()` →
+сразу оригинал» на `/redir-clean` вызывал решатель (6313 мс) — отвергнут.
+Пороги: `/clean` ≤ 3000 (AC-105 без изменений, запас ~1 с),
+`/redir-clean` ≤ 3500.
+
+**Что сделать в раунде 2** (разрешённые файлы те же; новым коммитом поверх
+`9978d94`, не `--amend`):
+
+1. Гейт по алгоритму выше в `probe.py`; обёртка в `ScraplingAdapter.start`
+   зовёт его вместо одиночной проверки.
+2. Тесты в `ScraplingAdapterTests` с этими именами; фейковая страница
+   получает `url`, `wait_for_timeout` (счётчик вызовов и аргументов) и
+   сценарий смены `content()`/`url` по номеру ожидания; судить по вызовам
+   ОРИГИНАЛА и числу ожиданий, не по времени:
+   - `test_scrapling_cf_gate_single_marker_calls_solver` — по отдельности
+     тело только с `__cf_chl` и тело только со ссылкой на
+     `https://challenges.cloudflare.com/` (без других признаков,
+     `detect_challenge(...)[0] == "none"` — проверить в тесте): оригинал
+     вызван ровно 1 раз с `_attempts == 0`, ожиданий 0;
+   - `test_scrapling_cf_gate_polls_until_page_settles` — (а) статичная чистая
+     страница: оригинал 0 раз, ровно 4 ожидания, все по 250; (б) после 2-го
+     ожидания `url` меняется и тело становится CF-заглушкой: оригинал 1 раз;
+     (в) после 2-го ожидания `url` меняется на чистую страницу: оригинал 0 раз,
+     ровно 6 ожиданий; (г) после 3-го ожидания в `recorded_docs` добавляется
+     документ при том же `url`, тело чистое: оригинал 0 раз, ровно 7 ожиданий;
+     (д) после 2-го ожидания учтён навигационный запрос без ответа, после 5-го
+     приходит ответ (документ в `recorded_docs`), тело всё время чистое:
+     оригинал 0 раз, ровно 9 ожиданий; (е) у пробы дедлайн с остатком 0,5 с
+     (подменить `probe._DEADLINE` объектом с `end` и `remaining_s()`): ни одного
+     ожидания, оригинал 0 раз. В случае (б) — ровно 2 ожидания;
+   - `test_scrapling_cf_gate_content_errors_are_bounded` — `content()` бросает
+     всегда: ровно 20 ожиданий, затем оригинал 1 раз; бросает на первой
+     проверке и двух следующих, потом чистое тело: оригинал 0 раз, ровно
+     2 + 4 = 6 ожиданий; бросает на первой проверке и 19 следующих, а после
+     20-го ожидания тело чистое: ровно 20 ожиданий, оригинал 0 раз.
+   Навигационные запросы в тестах — через `page_setup` фейка (события
+   `request`/`requestfailed`/`response`), как это уже сделано для ответов.
+   Тесты раунда 1 остаются с теми же именами и должны проходить (фейки
+   дополнить `url`/`wait_for_timeout`; ожидание «`content()` бросает →
+   оригинал вызван» теперь — после 20 ожиданий).
+
 ## Критерии приёмки
 
-Порядок прогона — по номерам: AC-105 и AC-107 гоняют образ one-shot из AC-103,
-AC-106 — образ playwright из AC-104.
+Порядок прогона — по номерам: AC-105, AC-107 и AC-111 гоняют образ one-shot
+из AC-103, AC-106 — образ playwright из AC-104.
 
 - **AC-101.** Полный сьют, замороженные пробы и три новых теста обёртки зелёные:
   `bash -c 'I=python:3.14.7-slim-bookworm@sha256:82bc3c539b8813ada9d68c63b40158fa002f7f33de9bf3312a3dfdc0620dff56; R="docker run --rm --network none --user 1002:1002 -v $PWD:/work:ro -w /work -e HOME=/tmp -e PYTHONDONTWRITEBYTECODE=1 -e PYTHONHASHSEED=0 $I python3 -m unittest"; $R discover -q -s tests -t . && $R -q tests.probe_m9_transport tests.probe_m10_product tests.probe_m11_api_cli tests.probe_m12_service tests.probe_m12_service_regressions tests.probe_m13_late_container && $R -v tests.test_probe.ScraplingAdapterTests.test_scrapling_cf_gate_skips_solver_without_cloudflare tests.test_probe.ScraplingAdapterTests.test_scrapling_cf_gate_calls_solver_on_cloudflare tests.test_probe.ScraplingAdapterTests.test_scrapling_cf_gate_delegates_retries_and_errors tests.test_probe.DockerDescriptorTests.test_patchright_and_playwright_versions_are_pinned && grep -q "playwright==1.65.2" tests/test_probe.py'`
@@ -228,9 +336,13 @@ AC-106 — образ playwright из AC-104.
 - **AC-107.** Стенды M29, M27 и M26 на новом образе one-shot:
   `bash -c 'docker image inspect abg-m30-oneshot:test >/dev/null && for p in patchright scrapling; do o=$(ABG_STAND_IMAGE=abg-m30-oneshot:test bash docs/specs/checks/m29_stand.sh $p); r=$?; printf "m29 %s: %s\n" "$p" "$o"; test $r = 0 && test "$o" = ok || exit 1; done && for s in relay frame sw socks auth tls refuse; do o=$(ABG_STAND_IMAGE=abg-m30-oneshot:test bash docs/specs/checks/m27_stand.sh $s); r=$?; printf "m27 %s: %s\n" "$s" "$o"; test $r = 0 && test "$o" = ok || exit 1; done && for s in http socks compat; do o=$(ABG_STAND_IMAGE=abg-m30-oneshot:test bash docs/specs/checks/m26_stand.sh $s); r=$?; printf "m26 %s: %s\n" "$s" "$o"; test $r = 0 && test "$o" = ok || exit 1; done'`
 - **AC-108.** Стенды и чекеры не изменены, чекеры M24, M25 и M27 печатают ok:
-  `bash -c 'printf "%s\n" "a92dd6e7ffa446540acc4d26ed073853d64fcede4b855ccd2f2fcc2016e23533  docs/specs/checks/m24_cf_detector.py" "087f0534692c114e7358c72ddaa974639d5c8398c250ef13592e1f2cafe76b2d  docs/specs/checks/m25_turnstile_click.py" "934e6b16c590b021fa0fb51c5d07edaadc108e503d81dd9f86a1507ade9a287f  docs/specs/checks/m26_proxy_ladder.py" "7b150645988eac20ea43e78909fc2cab6e7a53c18d91e2f0b807e5a1367fd00e  docs/specs/checks/m26_stand.sh" "79cfb736d9eb73c0a107670c29b1e8e0de9b1ed983d525c47743970fec7f6074  docs/specs/checks/m26_target.py" "86449844e45d1b2ea7e3bdadd6caeca0c2a349a2719f04a052d82238e55f6fcc  docs/specs/checks/m27_proxy_relay.py" "5220a6f903e48f7200bd409d934363cbc18797199e56cb89e70529ddedc168ae  docs/specs/checks/m27_stand.sh" "c657ac0d254fa65fcbeb837b039964f00ec5be45bd59c9a3741c667a462877a0  docs/specs/checks/m27_target.py" "d460c4f50d7022dcbeb152db48c3f8750f78871fed9a0010a97f62dc50a2f4b7  docs/specs/checks/m29_stand.sh" "4b339d3f0c37b2c950abb1e20b68784612addcf35dbeadccc1f3f9ab22f01cc6  docs/specs/checks/m30_flags.py" "21c1df245cea8f4cb14e987d717f63f556dfd6d1b86c245e04e119a6eedf8d5b  docs/specs/checks/m30_image_lock.py" "a705cd28d544b0681420cdc73b31781debf6aef3870736c4d19a9703db2df1e4  docs/specs/checks/m30_images.sh" "5e9ac757cded61eaac6fa08f63d68bb4844bbef7033df50bcd1e23fc52563a54  docs/specs/checks/m30_pins.py" "754bb7c6ca9b7c611188a5404d0fa6b9319be013da81ac2e452fdef18ae5a990  docs/specs/checks/m31_stand.py" "86d4df1c06840b90b80fdfc123bc6955d752f4905cc5fcf33763d91f9104ed41  docs/specs/checks/m31_stand.sh" "8943be04c6c216de4ff3e1672bbd1426ce2b3e2fc3b16c6806c1f1c13fcb6eba  docs/specs/checks/m30fix_browsers.py" "b49c1951022db9710336ec3d2b0e8a7b1aff58788a6640aece21af372e0696c0  docs/specs/checks/m30fix_images.sh" "a9ff8bca46c3dd59a88e489ac4aec483da53306804e6acef2a64310cba111557  docs/specs/checks/m30fix_pins.py" "51f05e7a8ed4ca06d96ef039c1cbd8d48dddc086f9862c3d1564dadaa3c7b143  docs/specs/checks/m30fix_stand.sh" "cfd0fb3e310ff2d7c8f8141bdaae62f64b25b1a4353385cd4527e1b835e5cb8d  docs/specs/checks/m30fix_target.py" | sha256sum -c --quiet && for c in m24_cf_detector m25_turnstile_click m27_proxy_relay; do test "$(docker run --rm --network none --user 1002:1002 -v "$PWD":/work:ro -w /work -e HOME=/tmp -e PYTHONDONTWRITEBYTECODE=1 python:3.14.7-slim-bookworm@sha256:82bc3c539b8813ada9d68c63b40158fa002f7f33de9bf3312a3dfdc0620dff56 timeout 300 python3 docs/specs/checks/$c.py)" = ok || exit 1; done'`
+  `bash -c 'printf "%s\n" "a92dd6e7ffa446540acc4d26ed073853d64fcede4b855ccd2f2fcc2016e23533  docs/specs/checks/m24_cf_detector.py" "087f0534692c114e7358c72ddaa974639d5c8398c250ef13592e1f2cafe76b2d  docs/specs/checks/m25_turnstile_click.py" "934e6b16c590b021fa0fb51c5d07edaadc108e503d81dd9f86a1507ade9a287f  docs/specs/checks/m26_proxy_ladder.py" "7b150645988eac20ea43e78909fc2cab6e7a53c18d91e2f0b807e5a1367fd00e  docs/specs/checks/m26_stand.sh" "79cfb736d9eb73c0a107670c29b1e8e0de9b1ed983d525c47743970fec7f6074  docs/specs/checks/m26_target.py" "86449844e45d1b2ea7e3bdadd6caeca0c2a349a2719f04a052d82238e55f6fcc  docs/specs/checks/m27_proxy_relay.py" "5220a6f903e48f7200bd409d934363cbc18797199e56cb89e70529ddedc168ae  docs/specs/checks/m27_stand.sh" "c657ac0d254fa65fcbeb837b039964f00ec5be45bd59c9a3741c667a462877a0  docs/specs/checks/m27_target.py" "d460c4f50d7022dcbeb152db48c3f8750f78871fed9a0010a97f62dc50a2f4b7  docs/specs/checks/m29_stand.sh" "4b339d3f0c37b2c950abb1e20b68784612addcf35dbeadccc1f3f9ab22f01cc6  docs/specs/checks/m30_flags.py" "21c1df245cea8f4cb14e987d717f63f556dfd6d1b86c245e04e119a6eedf8d5b  docs/specs/checks/m30_image_lock.py" "a705cd28d544b0681420cdc73b31781debf6aef3870736c4d19a9703db2df1e4  docs/specs/checks/m30_images.sh" "5e9ac757cded61eaac6fa08f63d68bb4844bbef7033df50bcd1e23fc52563a54  docs/specs/checks/m30_pins.py" "754bb7c6ca9b7c611188a5404d0fa6b9319be013da81ac2e452fdef18ae5a990  docs/specs/checks/m31_stand.py" "86d4df1c06840b90b80fdfc123bc6955d752f4905cc5fcf33763d91f9104ed41  docs/specs/checks/m31_stand.sh" "8943be04c6c216de4ff3e1672bbd1426ce2b3e2fc3b16c6806c1f1c13fcb6eba  docs/specs/checks/m30fix_browsers.py" "b49c1951022db9710336ec3d2b0e8a7b1aff58788a6640aece21af372e0696c0  docs/specs/checks/m30fix_images.sh" "a9ff8bca46c3dd59a88e489ac4aec483da53306804e6acef2a64310cba111557  docs/specs/checks/m30fix_pins.py" "5daea51afdc4ec2a164d1815778787bd7e33b24efc2eccd1a8e8e601edb1f76e  docs/specs/checks/m30fix_stand.sh" "a2690ddfe4d49d25075b1ed432e84a6069f143c7d69e1d08f898585c9778c2ef  docs/specs/checks/m30fix_target.py" | sha256sum -c --quiet && for c in m24_cf_detector m25_turnstile_click m27_proxy_relay; do test "$(docker run --rm --network none --user 1002:1002 -v "$PWD":/work:ro -w /work -e HOME=/tmp -e PYTHONDONTWRITEBYTECODE=1 python:3.14.7-slim-bookworm@sha256:82bc3c539b8813ada9d68c63b40158fa002f7f33de9bf3312a3dfdc0620dff56 timeout 300 python3 docs/specs/checks/$c.py)" = ok || exit 1; done'`
 - **AC-109.** Изменения поверх M30 только в разрешённых путях, границы M30 соблюдены, дерево чистое:
   `bash -c 'M=8b25b223f0f21d1165c87446b60518e74c0424d7; git cat-file -e "$M^{commit}" && git merge-base --is-ancestor 0ed4376d58559256576aec453876971dd235f37f HEAD && git diff --quiet origin/main HEAD -- docs/specs && git diff --quiet "$M" HEAD -- . ":(exclude)docs/specs" ":(exclude)bench/providers/docker/probe.py" ":(exclude)bench/providers/docker/Dockerfile.playwright" ":(exclude)bench/providers/docker/constraints/playwright.txt" ":(exclude)tests/test_probe.py" && for f in bench/providers/docker/probe.py bench/providers/docker/Dockerfile.playwright bench/providers/docker/constraints/playwright.txt tests/test_probe.py; do test -n "$(git diff --name-only "$M" HEAD -- "$f")" || exit 1; done && b=$(git merge-base HEAD origin/main) && git diff --quiet "$b" HEAD -- . ":(exclude)deploy/Dockerfile.oneshot" ":(exclude)deploy/Dockerfile" ":(exclude)deploy/oneshot-constraints.txt" ":(exclude)bench/providers/docker/Dockerfile.*" ":(exclude)bench/providers/docker/constraints" ":(exclude)bench/providers/docker/probe.py" ":(exclude)tests/test_probe.py" ":(exclude)tests/test_service.py" && test "$(git ls-tree --name-only HEAD bench/providers/docker/constraints/ | tr "\n" " ")" = "bench/providers/docker/constraints/curl_cffi.txt bench/providers/docker/constraints/patchright.txt bench/providers/docker/constraints/playwright.txt bench/providers/docker/constraints/scrapling.txt " && test -z "$(git status --porcelain -- . ":(exclude)report.json" ":(exclude)report-blocked.md")"'`
+- **AC-110.** Тесты раунда 2: одиночный маркер, опрос до успокоения страницы, ограничение ошибок content:
+  `bash -c 'docker run --rm --network none --user 1002:1002 -v "$PWD":/work:ro -w /work -e HOME=/tmp -e PYTHONDONTWRITEBYTECODE=1 -e PYTHONHASHSEED=0 python:3.14.7-slim-bookworm@sha256:82bc3c539b8813ada9d68c63b40158fa002f7f33de9bf3312a3dfdc0620dff56 python3 -m unittest -v tests.test_probe.ScraplingAdapterTests.test_scrapling_cf_gate_single_marker_calls_solver tests.test_probe.ScraplingAdapterTests.test_scrapling_cf_gate_polls_until_page_settles tests.test_probe.ScraplingAdapterTests.test_scrapling_cf_gate_content_errors_are_bounded'`
+- **AC-111.** Живой стенд редиректа: клиентский редирект на CF-разметку доходит до решателя, редирект на чистую страницу — без решателя за 3,5 с:
+  `bash -c 'o=$(bash docs/specs/checks/m30fix_stand.sh redirect); r=$?; printf "%s\n" "$o"; test $r = 0 && test "$o" = ok'`
 
 Соответствие критериям M30 (по номерам 1–10 из её спеки): 1 → AC-101;
 2 → AC-102 (заменён: пин playwright образа playwright меняется намеренно);
@@ -250,6 +362,13 @@ M30 вне разрешённых — rc 0); AC-105 на `abg-m30-oneshot:test` 
 AC-105, AC-106, AC-107, AC-108, AC-109. Один новый коммит (или несколько)
 поверх M30.
 
+**Раунд 2.** До правки на текущем коммите исполнителя: AC-111 на образе с
+текущей пробой (пересобрать AC-103) печатает `FAIL` по одному из сценариев
+`/redir-cf…` (промежуточная страница или решатель не вызван); AC-110 падает
+(тестов нет). Иное — blocker с выводом. Затем гейт
+и тесты, AC-110, AC-101; AC-103 (пересборка с новой пробой); затем все
+критерии AC-101…AC-111 по номерам.
+
 ## Авторевью
 
 Перекрёстное ревью проводит постановщик при приёмке. Исполнитель обёртку ревью
@@ -258,8 +377,9 @@ AC-105, AC-106, AC-107, AC-108, AC-109. Один новый коммит (или
 
 ## Контракт отчёта
 
-`report.json` в корне клона, untracked, перезаписать: ровно 9 записей
-AC-101…AC-109, `command` посимвольно из этой спеки:
+`report.json` в корне клона, untracked, перезаписать целиком: ровно 11
+записей AC-101…AC-111 (после раунда 2 — все заново прогнанные на финальном
+коммите), `command` посимвольно из этой спеки:
 
 ```json
 {"criteria": [{"id": "AC-101", "status": "pass|fail|blocked",
@@ -274,8 +394,9 @@ AC-101…AC-109, `command` посимвольно из этой спеки:
 Остановиться и записать один список blocker с уликами в `report-blocked.md`,
 если: проверка «до первой правки» ведёт себя не так, как описано; у
 установленного scrapling `fetch` не зовёт `self._cloudflare_solver(page)` или
-присвоение атрибута экземпляру не перекрывает метод; AC-105 не укладывается в
-пороги без правки стенда или порогов; playwright 1.65.2 не собирается или
+присвоение атрибута экземпляру не перекрывает метод; AC-105 или AC-111 не
+укладываются в пороги без правки стенда или порогов; алгоритм раунда 2 не
+выполним буквально (например, у страницы scrapling нет `wait_for_timeout`); playwright 1.65.2 не собирается или
 Chrome в нём ниже 156.0.8078.47; для зелёного сьюта или стенда нужна правка
 файла вне разрешённых; сборка падает из-за сети/реестра (`blocked`, не обход).
 Спеку, стенды, чекеры, критерии и BASE не менять, rc не выдумывать, наружу

@@ -1,6 +1,6 @@
 #!/bin/bash
 # Живой стенд M30-fix. Владеет постановщик; исполнитель его не правит.
-# Запуск из корня клона: bash docs/specs/checks/m30fix_stand.sh <scrapling|playwright>
+# Запуск из корня клона: bash docs/specs/checks/m30fix_stand.sh <scrapling|redirect|playwright>
 # Печатает `ok` и выходит 0 или печатает `FAIL: ...` и выходит 1.
 #
 # scrapling  — образ one-shot (ABG_STAND_IMAGE, по умолчанию abg-m30-oneshot:test),
@@ -10,17 +10,25 @@
 #              «No Cloudflare challenge found.» (решатель не вызывался);
 #              /cfmark (заголовок «Just a moment...») с --budget-ms 20000:
 #              status 200 и эта строка в stderr есть (решатель вызван).
+# redirect   — тот же образ и ступень (раунд 2, клиентский редирект после load):
+#              /redir-cf (50 мс), /redir-cf?ms=700 и /redir-cf?to=2500 (ответ
+#              конечной страницы задержан на 2,5 с) с --budget-ms 20000: rc 0,
+#              status 200, итоговый текст «m30fix cf marker», строка решателя
+#              в stderr есть; /redir-clean (50 мс) с --budget-ms 7000: rc 0,
+#              status 200, текст «m30fix clean page», строки решателя нет,
+#              elapsed_ms <= 3500.
 # playwright — образ провайдера (ABG_STAND_IMAGE, по умолчанию abg-m30-playwright:test):
 #              chrome и chrome-headless-shell >= 156.0.8078.47 и равны browsers.json;
 #              проба читает /clean напрямую и через http-прокси с паролем.
 # Сети --internal, цель только во внутренней сети; креды — тестовые, для локального gost.
 set -euo pipefail
 
-mode="${1:?scrapling|playwright}"
+mode="${1:?scrapling|redirect|playwright}"
 PY=python:3.14.7-slim-bookworm@sha256:82bc3c539b8813ada9d68c63b40158fa002f7f33de9bf3312a3dfdc0620dff56
 GOST=gogost/gost:3.3.3@sha256:f266f957c6e4f8d433ed23202a5745fa4969d08f3f0ef034fb9357345e16ad67
 FIXED=156.0.8078.47
 FAST_MS=3000
+REDIR_MS=3500
 SOLVER_LOG="No Cloudflare challenge found."
 id="m30fix-$$-$RANDOM"
 work=$(mktemp -d)
@@ -46,24 +54,49 @@ target() { # target <сеть>
     fail "цель не поднялась"
 }
 
-case "$mode" in
-scrapling)
+scrapling_setup() {
     IMG="${ABG_STAND_IMAGE:-abg-m30-oneshot:test}"
     docker image inspect "$IMG" >/dev/null 2>&1 || fail "нет образа $IMG"
     docker network create --internal "$id-int" >/dev/null
     target "$id-int"
-    probe() { # probe <путь> <бюджет> <файл>
-        local rc=0
-        docker run --rm --init --network "$id-int" --user 1002:1002 --shm-size=1g \
-            -e ABG_PROVIDER=scrapling --entrypoint xvfb-run "$IMG" -a -s "-screen 0 1920x1080x24" \
-            python3 /opt/abg/probe.py "http://tgt:8000$1" --content-only --include-content --budget-ms "$2" \
-            > "$work/$3.json" 2> "$work/$3.err" || rc=$?
-        echo "$rc"
-    }
+}
+probe() { # probe <путь> <бюджет> <файл>
+    local rc=0
+    docker run --rm --init --network "$id-int" --user 1002:1002 --shm-size=1g \
+        -e ABG_PROVIDER=scrapling --entrypoint xvfb-run "$IMG" -a -s "-screen 0 1920x1080x24" \
+        python3 /opt/abg/probe.py "http://tgt:8000$1" --content-only --include-content --budget-ms "$2" \
+        > "$work/$3.json" 2> "$work/$3.err" || rc=$?
+    echo "$rc"
+}
+
+case "$mode" in
+redirect)
+    scrapling_setup
+    n=0
+    for path in "/redir-cf" "/redir-cf?ms=700" "/redir-cf?to=2500"; do
+        n=$((n + 1))
+        rc=$(probe "$path" 20000 "cf$n")
+        [ "$rc" = 0 ] || fail "$path: rc $rc: $(head -c 300 "$work/cf$n.json") $(tail -c 300 "$work/cf$n.err")"
+        jq -e '.status == 200 and (.text | contains("m30fix cf marker"))' "$work/cf$n.json" >/dev/null \
+            || fail "$path: вернулась промежуточная страница: $(jq -c '{status,err,elapsed_ms,text:(.text[0:40])}' "$work/cf$n.json" 2>&1 | head -c 300)"
+        grep -qF "$SOLVER_LOG" "$work/cf$n.err" \
+            || fail "$path: решатель scrapling не вызван: $(tail -c 300 "$work/cf$n.err")"
+    done
+    rc=$(probe "/redir-clean" 7000 rclean)
+    [ "$rc" = 0 ] || fail "/redir-clean: rc $rc: $(head -c 300 "$work/rclean.json") $(tail -c 300 "$work/rclean.err")"
+    jq -e --argjson m "$REDIR_MS" '.status == 200 and (.text | contains("m30fix clean page")) and (.elapsed_ms | type) == "number" and .elapsed_ms <= $m' \
+        "$work/rclean.json" >/dev/null \
+        || fail "/redir-clean: $(jq -c '{status,err,elapsed_ms,text:(.text[0:40])}' "$work/rclean.json" 2>&1 | head -c 300)"
+    if grep -qF "$SOLVER_LOG" "$work/rclean.err"; then
+        fail "/redir-clean: решатель scrapling вызван на странице без Cloudflare"
+    fi
+    ;;
+scrapling)
+    scrapling_setup
     for i in 1 2 3; do
         rc=$(probe /clean 7000 "clean$i")
         [ "$rc" = 0 ] || fail "/clean #$i: rc $rc: $(head -c 300 "$work/clean$i.json") $(tail -c 300 "$work/clean$i.err")"
-        jq -e --argjson m "$FAST_MS" '.status == 200 and (.text | contains("m30fix clean page")) and .elapsed_ms <= $m' \
+        jq -e --argjson m "$FAST_MS" '.status == 200 and (.text | contains("m30fix clean page")) and (.elapsed_ms | type) == "number" and .elapsed_ms <= $m' \
             "$work/clean$i.json" >/dev/null \
             || fail "/clean #$i: $(jq -c '{status,err,challenge,elapsed_ms}' "$work/clean$i.json" 2>&1 | head -c 300)"
         if grep -qF "$SOLVER_LOG" "$work/clean$i.err"; then
