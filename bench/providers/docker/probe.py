@@ -160,6 +160,19 @@ SESSION_MAX_COOKIES = 64
 SESSION_MAX_REDIRECTS = 10
 
 
+def _valid_client_hints(ch: Any) -> bool:
+    if not isinstance(ch, dict) or set(ch) != {"brands", "mobile", "platform"}:
+        return False
+    brands, mobile, platform = ch["brands"], ch["mobile"], ch["platform"]
+    return (isinstance(mobile, bool)
+            and isinstance(platform, str) and re.fullmatch(r"[ -~]{0,32}", platform) is not None
+            and isinstance(brands, list) and 1 <= len(brands) <= 10
+            and all(isinstance(item, dict) and set(item) == {"brand", "version"}
+                    and all(isinstance(text, str) and re.fullmatch(r"[ -~]{1,64}", text)
+                            for text in item.values())
+                    for item in brands))
+
+
 def _session_in() -> dict[str, Any] | None:
     raw = os.environ.get("ABG_SESSION")
     if not raw:
@@ -179,16 +192,8 @@ def _session_in() -> dict[str, Any] | None:
         return None
     session = {"ua": ua, "cookies": jar}
     ch = value.get("ch")
-    if isinstance(ch, dict) and set(ch) == {"brands", "mobile", "platform"}:
-        brands, mobile, platform = ch["brands"], ch["mobile"], ch["platform"]
-        if (isinstance(mobile, bool)
-                and isinstance(platform, str) and re.fullmatch(r"[ -~]{0,32}", platform)
-                and isinstance(brands, list) and 1 <= len(brands) <= 10
-                and all(isinstance(item, dict) and set(item) == {"brand", "version"}
-                        and all(isinstance(text, str) and re.fullmatch(r"[ -~]{1,64}", text)
-                                for text in item.values())
-                        for item in brands)):
-            session["ch"] = ch
+    if _valid_client_hints(ch):
+        session["ch"] = ch
     return session
 
 
@@ -236,16 +241,8 @@ def _browser_session(context: Any, page: Any, url: str,
                 const {brands, mobile, platform} = data;
                 return {brands, mobile, platform};
             }""")
-            if isinstance(ch, dict) and set(ch) == {"brands", "mobile", "platform"}:
-                brands, mobile, platform = ch["brands"], ch["mobile"], ch["platform"]
-                if (isinstance(mobile, bool)
-                        and isinstance(platform, str) and re.fullmatch(r"[ -~]{0,32}", platform)
-                        and isinstance(brands, list) and 1 <= len(brands) <= 10
-                        and all(isinstance(item, dict) and set(item) == {"brand", "version"}
-                                and all(isinstance(text, str) and re.fullmatch(r"[ -~]{1,64}", text)
-                                        for text in item.values())
-                                for item in brands)):
-                    session["ch"] = ch
+            if _valid_client_hints(ch):
+                session["ch"] = ch
     except Exception:
         # A failed hint read still leaves a usable browser session.
         pass
