@@ -2,10 +2,11 @@
 
 ## Шапка и где работать
 
-Репозиторий ai-browser-gateway, 01.12.2026 (спека написана до приёмки
-предыдущей вехи; запуск — только после её приёмки).
+Репозиторий ai-browser-gateway, 01.12.2026. Спека написана до приёмки
+вехи M30 (обновление зависимостей, гейт решателя Scrapling) и
+перепроверена постановщиком на дереве после её вливания (BASE ниже).
 
-BASE_SHA: (вписывается постановщиком при запуске, после приёмки вехи обновления зависимостей; тот же sha стоит в AC-005)
+BASE_SHA: 03cc30b2c7f2817d23f2fa6172610f10a50aa7f8
 
 Клон делается от вершины `main` не раньше BASE_SHA только `make_clone.sh`
 (критерий границ считает дифф от `git merge-base HEAD origin/main`).
@@ -60,6 +61,12 @@ curl_cffi 0.17.0) сам ставит `Sec-Ch-Ua: "Chromium";v="152", ...`,
   прошлой вехи): `FAIL: hints (patchright): sec-ch-ua: curl_cffi
   '..."152"...' != Chrome '..."158"...'`. С черновой правкой постановщика
   (копия `probe.py` вне репозитория, правила ниже) на том же образе — `ok`.
+  Перепроверено на BASE (после M30, с гейтом решателя в `ScraplingAdapter`):
+  на `abg-m30-oneshot:test` и на образе, заново собранном из
+  `deploy/Dockerfile.oneshot` BASE (те же curl_cffi 0.17.0, patchright
+  1.64.4, scrapling 0.5.2, Chrome 158.0.8127.88), — тот же `FAIL: hints
+  (patchright)` на коде BASE и `ok` с черновой правкой; полный сьют
+  (AC-001), AC-003 и AC-004 на BASE зелёные.
 - Код, на который опирается спека (прочитан): `_browser_session(context,
   page, url, final_url)` берёт `page.evaluate("navigator.userAgent")`
   (для scrapling `page=None` → `context.pages[0]`) и возвращает
@@ -90,7 +97,9 @@ curl_cffi 0.17.0) сам ставит `Sec-Ch-Ua: "Chromium";v="152", ...`,
   с брендами Chrome 158. `userAgentData` есть только в secure context,
   поэтому читать подсказки с `pages[0]` нельзя (черновик постановщика так
   и упал: `FAIL: hints (scrapling): в сессии нет ch`). С выбором страницы
-  по правилу ниже стенд `ok` у обоих браузеров.
+  по правилу ниже стенд `ok` у обоих браузеров. На BASE после M30 (гейт
+  решателя Scrapling) ловушка та же: чтение с `pages[0]` снова дало
+  `FAIL: hints (scrapling): в сессии нет ch`, выбор по хосту `final_url` — `ok`.
 - `tests/test_sessions.py::test_curl_replays_user_agent_with_impersonation`
   требует `headers == {"User-Agent": SESSION["ua"]}` (UA
   `Mozilla/5.0 Chrome/153`, без `ch`) — по новому правилу он обязан стать
@@ -209,12 +218,12 @@ curl_cffi 0.17.0) сам ставит `Sec-Ch-Ua: "Chromium";v="152", ...`,
 - **AC-004.** Стенды и чекеры не изменены, чекеры M24, M25 и M27 печатают ok:
   `bash -c 'printf "%s\n" "a92dd6e7ffa446540acc4d26ed073853d64fcede4b855ccd2f2fcc2016e23533  docs/specs/checks/m24_cf_detector.py" "087f0534692c114e7358c72ddaa974639d5c8398c250ef13592e1f2cafe76b2d  docs/specs/checks/m25_turnstile_click.py" "934e6b16c590b021fa0fb51c5d07edaadc108e503d81dd9f86a1507ade9a287f  docs/specs/checks/m26_proxy_ladder.py" "7b150645988eac20ea43e78909fc2cab6e7a53c18d91e2f0b807e5a1367fd00e  docs/specs/checks/m26_stand.sh" "79cfb736d9eb73c0a107670c29b1e8e0de9b1ed983d525c47743970fec7f6074  docs/specs/checks/m26_target.py" "86449844e45d1b2ea7e3bdadd6caeca0c2a349a2719f04a052d82238e55f6fcc  docs/specs/checks/m27_proxy_relay.py" "5220a6f903e48f7200bd409d934363cbc18797199e56cb89e70529ddedc168ae  docs/specs/checks/m27_stand.sh" "c657ac0d254fa65fcbeb837b039964f00ec5be45bd59c9a3741c667a462877a0  docs/specs/checks/m27_target.py" "d460c4f50d7022dcbeb152db48c3f8750f78871fed9a0010a97f62dc50a2f4b7  docs/specs/checks/m29_stand.sh" "4b339d3f0c37b2c950abb1e20b68784612addcf35dbeadccc1f3f9ab22f01cc6  docs/specs/checks/m30_flags.py" "21c1df245cea8f4cb14e987d717f63f556dfd6d1b86c245e04e119a6eedf8d5b  docs/specs/checks/m30_image_lock.py" "a705cd28d544b0681420cdc73b31781debf6aef3870736c4d19a9703db2df1e4  docs/specs/checks/m30_images.sh" "5e9ac757cded61eaac6fa08f63d68bb4844bbef7033df50bcd1e23fc52563a54  docs/specs/checks/m30_pins.py" "754bb7c6ca9b7c611188a5404d0fa6b9319be013da81ac2e452fdef18ae5a990  docs/specs/checks/m31_stand.py" "86d4df1c06840b90b80fdfc123bc6955d752f4905cc5fcf33763d91f9104ed41  docs/specs/checks/m31_stand.sh" | sha256sum -c --quiet && for c in m24_cf_detector m25_turnstile_click m27_proxy_relay; do test "$(docker run --rm --network none --user 1002:1002 -v "$PWD":/work:ro -w /work -e HOME=/tmp -e PYTHONDONTWRITEBYTECODE=1 python:3.14.7-slim-bookworm@sha256:82bc3c539b8813ada9d68c63b40158fa002f7f33de9bf3312a3dfdc0620dff56 timeout 300 python3 docs/specs/checks/$c.py)" = ok || exit 1; done'`
 - **AC-005.** Изменения только в разрешённых путях, новый тест есть, дерево чистое:
-  `bash -c 'git merge-base --is-ancestor BASE_M31 HEAD && b=$(git merge-base HEAD origin/main) && git diff --quiet "$b" HEAD -- . ":(exclude)bench/providers/docker/probe.py" ":(exclude)gateway/sessions.py" ":(exclude)tests/test_client_hints.py" ":(exclude)tests/test_sessions.py" && for f in bench/providers/docker/probe.py gateway/sessions.py tests/test_client_hints.py; do test -n "$(git diff --name-only "$b" HEAD -- "$f")" || exit 1; done && test -z "$(git status --porcelain -- . ":(exclude)report.json" ":(exclude)report-blocked.md")"'`
+  `bash -c 'git merge-base --is-ancestor 03cc30b2c7f2817d23f2fa6172610f10a50aa7f8 HEAD && b=$(git merge-base HEAD origin/main) && git diff --quiet "$b" HEAD -- . ":(exclude)bench/providers/docker/probe.py" ":(exclude)gateway/sessions.py" ":(exclude)tests/test_client_hints.py" ":(exclude)tests/test_sessions.py" && for f in bench/providers/docker/probe.py gateway/sessions.py tests/test_client_hints.py; do test -n "$(git diff --name-only "$b" HEAD -- "$f")" || exit 1; done && test -z "$(git status --porcelain -- . ":(exclude)report.json" ":(exclude)report-blocked.md")"'`
 
 ## Порядок работы
 
 До первой правки — на свежем клоне первая половина AC-005:
-`git merge-base --is-ancestor BASE_M31 HEAD && b=$(git merge-base HEAD origin/main) && git diff --quiet "$b" HEAD`
+`git merge-base --is-ancestor 03cc30b2c7f2817d23f2fa6172610f10a50aa7f8 HEAD && b=$(git merge-base HEAD origin/main) && git diff --quiet "$b" HEAD`
 (rc 0 обязателен, иначе blocker) и AC-002 (на BASE обязан печатать `FAIL: hints (patchright): sec-ch-ua: …`;
 другой FAIL — blocker с выводом). Затем код, тесты (каждый новый —
 красный на BASE), AC-002, AC-003, AC-004 и полный сьют.
