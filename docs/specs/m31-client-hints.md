@@ -240,7 +240,7 @@ curl_cffi 0.17.0) сам ставит `Sec-Ch-Ua: "Chromium";v="152", ...`,
 
 ## Контракт отчёта
 
-`report.json` в корне клона, untracked, ровно 5 записей AC-001…AC-005,
+`report.json` в корне клона, untracked, ровно 10 записей AC-001…AC-010 (с раунда 2; первый проход сдавал 5),
 `command` посимвольно из спеки:
 
 ```json
@@ -260,6 +260,77 @@ curl_cffi 0.17.0) сам ставит `Sec-Ch-Ua: "Chromium";v="152", ...`,
 M25/M27/M29; curl_cffi в образе стенда не принимает `None`/замену
 заголовков так, как описано; стенд требует поведения, противоречащего
 спеке. Спеку, стенды, критерии и BASE не менять, rc не выдумывать.
+
+
+## Раунд 2 (после приёмки первого прохода)
+
+Первый проход (коммит исполнителя «Replay browser client hints») принят
+машинно 5/5; ревью и мутационный прогон постановщика нашли дыры в тестах и
+дублирование. Ветка клона перебазирована постановщиком на `main` с этим
+разделом; коммит первого прохода сохранён (новый SHA, то же сообщение).
+Раунд 2 — новыми коммитами поверх него в той же ветке; `--amend` и
+переписывание истории запрещены.
+
+Что сделать:
+
+1. `tests/test_client_hints.py`, словарь `INVALID_HINTS` — добавить
+   случаи (каждый — полный `ch`, как соседние): `'CRLF brand'` — бренд
+   `{'brand': 'Chrom\r\nium', 'version': '1'}`; `'LF version'` —
+   `{'brand': 'A', 'version': '1\n'}`; `'tab version'` —
+   `{'brand': 'A', 'version': '1\t'}`; `'non-ASCII platform'` — платформа
+   `'Linuxé'`; `'extra string brand key'` —
+   `dict(CH['brands'][0], extra='x')` (строковое значение: прежний
+   `extra=True` отсекался проверкой типа, а не набора ключей). Они идут
+   через три существующих теста: `valid_session` → `False`, `_session_in`
+   и `_browser_session` отбрасывают `ch`.
+2. `test_chrome_hints_derived_from_ua` — добавить планшет
+   `('Linux; Android 15', 'Android', '?0')` (Android без `Mobile` — не
+   мобильный).
+3. Новый тест порядка брендов: `ch`, где порядок отличается от вывода из
+   UA (GREASE первым, например `Not=A?Brand`/99, затем `Google Chrome`,
+   `Chromium`) → `Sec-Ch-Ua` повторяет порядок `brands` как есть.
+4. Рефакторинг `probe.py`: проверка `ch`, продублированная в
+   `_session_in` и `_browser_session`, — одна функция модуля
+   `_valid_client_hints(ch) -> bool` рядом с ними; оба места зовут её.
+   Поведение не меняется. Внутри функции сохранить дословно (каждый
+   фрагмент ровно один раз во всём `probe.py` — по ним чекер ставит
+   мутанты): `re.fullmatch(r"[ -~]{0,32}", platform)`,
+   `set(item) == {"brand", "version"}`, `re.fullmatch(r"[ -~]{1,64}", text)`;
+   в `_client_hint_headers` не трогать `"mobile": "Mobile" in ua,` и
+   `for item in ch["brands"])`. `gateway/sessions.py` не менять (свой
+   валидатор: `probe.py` автономен в образах, импорт из шлюза запрещён).
+
+Разрешённые файлы раунда: `bench/providers/docker/probe.py`,
+`tests/test_client_hints.py`, `tests/test_sessions.py`. Всё из «Не
+трогать» в силе; `docs/specs/checks/m31r2_mutants.py` — чекер
+постановщика, не править.
+
+Проверено постановщиком на черновике (копия клона с правками выше): AC-001…
+AC-004 и AC-006…AC-010 зелёные. На коде первого прохода AC-010 красный
+(`FAIL: в probe.py нет ровно одной функции модуля _valid_client_hints`); с
+рефакторингом, но старыми тестами выживают все мутанты, кроме «prefix
+match» (его уже убивает `'too long brand'`).
+
+Критерии раунда (AC-001…AC-005 тоже перепрогнать: на перебазированной
+ветке они обязаны остаться pass):
+
+- **AC-006.** Полный сьют и замороженные пробы зелёные:
+  `bash -c 'docker run --rm --network none --user 1002:1002 -v "$PWD":/work:ro -w /work -e HOME=/tmp -e PYTHONDONTWRITEBYTECODE=1 -e PYTHONHASHSEED=0 python:3.14.7-slim-bookworm@sha256:82bc3c539b8813ada9d68c63b40158fa002f7f33de9bf3312a3dfdc0620dff56 python3 -m unittest discover -q -s tests -t . && docker run --rm --network none --user 1002:1002 -v "$PWD":/work:ro -w /work -e HOME=/tmp -e PYTHONDONTWRITEBYTECODE=1 -e PYTHONHASHSEED=0 python:3.14.7-slim-bookworm@sha256:82bc3c539b8813ada9d68c63b40158fa002f7f33de9bf3312a3dfdc0620dff56 python3 -m unittest -q tests.probe_m9_transport tests.probe_m10_product tests.probe_m11_api_cli tests.probe_m12_service tests.probe_m12_service_regressions tests.probe_m13_late_container'`
+- **AC-007.** Стенд M31 на образе прошлой вехи и стенд M26 печатают ok:
+  `bash -c 'docker image inspect abg-m30-oneshot:test >/dev/null && o=$(ABG_STAND_IMAGE=abg-m30-oneshot:test bash docs/specs/checks/m31_stand.sh); r=$?; printf "m31: %s\n" "$o"; test $r = 0 && test "$o" = ok || exit 1; for s in http socks compat; do o=$(bash docs/specs/checks/m26_stand.sh $s); r=$?; printf "m26 %s: %s\n" "$s" "$o"; test $r = 0 && test "$o" = ok || exit 1; done'`
+- **AC-008.** Стенды и чекеры не изменены, включая чекер мутантов раунда 2; чекеры M24, M25 и M27 печатают ok:
+  `bash -c 'printf "%s\n" "a92dd6e7ffa446540acc4d26ed073853d64fcede4b855ccd2f2fcc2016e23533  docs/specs/checks/m24_cf_detector.py" "087f0534692c114e7358c72ddaa974639d5c8398c250ef13592e1f2cafe76b2d  docs/specs/checks/m25_turnstile_click.py" "934e6b16c590b021fa0fb51c5d07edaadc108e503d81dd9f86a1507ade9a287f  docs/specs/checks/m26_proxy_ladder.py" "7b150645988eac20ea43e78909fc2cab6e7a53c18d91e2f0b807e5a1367fd00e  docs/specs/checks/m26_stand.sh" "79cfb736d9eb73c0a107670c29b1e8e0de9b1ed983d525c47743970fec7f6074  docs/specs/checks/m26_target.py" "86449844e45d1b2ea7e3bdadd6caeca0c2a349a2719f04a052d82238e55f6fcc  docs/specs/checks/m27_proxy_relay.py" "5220a6f903e48f7200bd409d934363cbc18797199e56cb89e70529ddedc168ae  docs/specs/checks/m27_stand.sh" "c657ac0d254fa65fcbeb837b039964f00ec5be45bd59c9a3741c667a462877a0  docs/specs/checks/m27_target.py" "d460c4f50d7022dcbeb152db48c3f8750f78871fed9a0010a97f62dc50a2f4b7  docs/specs/checks/m29_stand.sh" "4b339d3f0c37b2c950abb1e20b68784612addcf35dbeadccc1f3f9ab22f01cc6  docs/specs/checks/m30_flags.py" "21c1df245cea8f4cb14e987d717f63f556dfd6d1b86c245e04e119a6eedf8d5b  docs/specs/checks/m30_image_lock.py" "a705cd28d544b0681420cdc73b31781debf6aef3870736c4d19a9703db2df1e4  docs/specs/checks/m30_images.sh" "5e9ac757cded61eaac6fa08f63d68bb4844bbef7033df50bcd1e23fc52563a54  docs/specs/checks/m30_pins.py" "754bb7c6ca9b7c611188a5404d0fa6b9319be013da81ac2e452fdef18ae5a990  docs/specs/checks/m31_stand.py" "86d4df1c06840b90b80fdfc123bc6955d752f4905cc5fcf33763d91f9104ed41  docs/specs/checks/m31_stand.sh" "2822eda070de397f007c4a2f0b2ce809a1b2d56bfee44bf7c962f6d7370bb02b  docs/specs/checks/m31r2_mutants.py" | sha256sum -c --quiet && for c in m24_cf_detector m25_turnstile_click m27_proxy_relay; do test "$(docker run --rm --network none --user 1002:1002 -v "$PWD":/work:ro -w /work -e HOME=/tmp -e PYTHONDONTWRITEBYTECODE=1 python:3.14.7-slim-bookworm@sha256:82bc3c539b8813ada9d68c63b40158fa002f7f33de9bf3312a3dfdc0620dff56 timeout 300 python3 docs/specs/checks/$c.py)" = ok || exit 1; done'`
+- **AC-009.** С коммита первого прохода изменены только probe.py и тесты, оба изменены, дерево чистое:
+  `bash -c 'r1=$(git log --format=%H --grep="^Replay browser client hints$" origin/main..HEAD) && test $(printf "%s\n" "$r1" | grep -c .) = 1 && git diff --quiet "$r1" HEAD -- . ":(exclude)bench/providers/docker/probe.py" ":(exclude)tests/test_client_hints.py" ":(exclude)tests/test_sessions.py" && for f in bench/providers/docker/probe.py tests/test_client_hints.py; do test -n "$(git diff --name-only "$r1" HEAD -- "$f")" || exit 1; done && test -z "$(git status --porcelain -- . ":(exclude)report.json" ":(exclude)report-blocked.md")"'`
+- **AC-010.** Новые тесты убивают мутанты валидатора, Android и порядка брендов по assert:
+  `bash -c 'test "$(docker run --rm --network none --user 1002:1002 -v "$PWD":/work:ro -w /work -e HOME=/tmp -e PYTHONDONTWRITEBYTECODE=1 python:3.14.7-slim-bookworm@sha256:82bc3c539b8813ada9d68c63b40158fa002f7f33de9bf3312a3dfdc0620dff56 timeout 1200 python3 docs/specs/checks/m31r2_mutants.py)" = ok'`
+
+Контракт отчёта раунда: `report.json` перезаписать, ровно 10 записей
+AC-001…AC-010, `command` посимвольно из спеки. Контракт на невыполнимое
+— прежний; дополнительно blocker, если AC-009 или AC-001…AC-005 падают до
+первой правки раунда по причине, не связанной с отсутствием работы раунда
+(например, ветка не перебазирована: коммита первого прохода нет поверх
+`origin/main`).
 
 ## Стыки с соседними вехами
 
