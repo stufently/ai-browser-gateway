@@ -64,6 +64,10 @@ def units(source):
                 other.append(ast.unparse(node))
         elif isinstance(node, (ast.Import, ast.ImportFrom)):
             imports.add(ast.unparse(node))
+            for alias in node.names:
+                bound = alias.asname or alias.name.split(".")[0]
+                if bound in MODULE_HOOKS:
+                    found[bound] = ast.unparse(node)
         else:
             other.append(ast.unparse(node))
     return found, imports, other

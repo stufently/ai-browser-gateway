@@ -236,7 +236,8 @@ spec = importlib.util.spec_from_file_location("m32_redos", sys.argv[1] + "/bench
 probe = importlib.util.module_from_spec(spec); spec.loader.exec_module(probe)
 bodies = ("captcha-delivery.com " + "var dd={'x':'" * 100000,
           "captcha-delivery.com " + "var dd={" * 200000,
-          "captcha-delivery.com var dd={" + "'rt' " * 200000)
+          "captcha-delivery.com var dd={" + "'rt' " * 200000,
+          "captcha-delivery.com " + "var dd={'x':'" * 100000 + "}")
 for body in bodies:
     probe.detect_challenge(403, None, body)
 print("done")
@@ -244,7 +245,7 @@ print("done")
 
 
 def pathological():
-    # Незакрытые `var dd={` подряд: квадратичная регулярка уходит в минуты,
+    # Незакрытые `var dd={` подряд (и с поздней `}` в конце): квадратичная регулярка уходит в минуты,
     # линейный разбор укладывается в доли секунды (эталон: < 0,1 с на тело).
     try:
         out = subprocess.run([sys.executable, "-c", PATHOLOGICAL, str(ROOT)], capture_output=True,
