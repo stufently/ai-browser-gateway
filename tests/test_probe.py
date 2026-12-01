@@ -1715,6 +1715,15 @@ class DockerDescriptorTests(unittest.TestCase):
     def dockerfile(self, provider):
         return (PROBE_PATH.parent / f"Dockerfile.{provider}").read_text()
 
+    def test_provider_base_images_are_pinned_by_digest(self):
+        for path in sorted(PROBE_PATH.parent.glob("Dockerfile.*")):
+            with self.subTest(dockerfile=path.name):
+                from_lines = [line for line in path.read_text().splitlines()
+                              if line.startswith("FROM ")]
+                self.assertTrue(from_lines)
+                for line in from_lines:
+                    self.assertIn("@sha256:", line)
+
     def test_all_seven_images_select_their_adapter_and_copy_common_probe(self):
         providers = (
             "curl", "curl_cffi", "primp", "playwright", "patchright",
@@ -1742,6 +1751,12 @@ class DockerDescriptorTests(unittest.TestCase):
         self.assertIn("ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright", text)
         self.assertIn("chmod -R a+rX /ms-playwright", text)
 
+    def test_patchright_and_playwright_versions_are_pinned(self):
+        for provider, pin in (("patchright", "patchright==1.64.4"),
+                              ("playwright", "playwright==1.64.1")):
+            with self.subTest(provider=provider):
+                self.assertIn(f'"{pin}"', self.dockerfile(provider))
+
     def test_pydoll_installs_and_selects_system_chromium(self):
         text = self.dockerfile("pydoll")
         self.assertIn("chromium ca-certificates", text)
@@ -1763,7 +1778,7 @@ class DockerDescriptorTests(unittest.TestCase):
 
     def test_scrapling_pins_fetchers_extra_and_installs_chrome(self):
         text = self.dockerfile("scrapling")
-        self.assertIn("scrapling[fetchers]==0.4.15", text)
+        self.assertIn("scrapling[fetchers]==0.5.2", text)
         self.assertIn("patchright install --with-deps chrome", text)
         self.assertIn("ENV ABG_PROVIDER=scrapling", text)
         self.assertIn("chmod a+rX /opt/abg/probe.py", text)

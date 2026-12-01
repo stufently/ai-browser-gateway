@@ -1,4 +1,4 @@
-FROM python:3.14.7-slim-bookworm@sha256:82bc3c539b8813ada9d68c63b40158fa002f7f33de9bf3312a3dfdc0620dff56
+FROM python:3.14.10-slim-bookworm@sha256:e60ad028afdcdd14772a3d46decf0eaf616720f9102aeb4397a2045ff6718c3d
 
 LABEL org.opencontainers.image.source="https://github.com/stufently/ai-browser-gateway" \
       org.opencontainers.image.title="ai-browser-gateway one-shot" \
@@ -15,8 +15,9 @@ RUN apt-get update \
  && chmod 1777 /tmp/.X11-unix \
  && chmod 0777 /opt/home \
  && rm -rf /var/lib/apt/lists/*
-RUN pip install --no-cache-dir curl_cffi==0.17.0 patchright==1.62.3 \
-        playwright==1.62.0 "scrapling[fetchers]==0.4.15" \
+COPY deploy/oneshot-constraints.txt /tmp/constraints.txt
+RUN pip install --no-cache-dir -c /tmp/constraints.txt curl_cffi==0.17.0 patchright==1.64.4 \
+        playwright==1.64.1 "scrapling[fetchers]==0.5.2" \
  && patchright install --with-deps chrome \
  && apt-get purge -y mesa-vulkan-drivers \
  && apt-get -o APT::AutoRemove::RecommendsImportant=false -o APT::AutoRemove::SuggestsImportant=false autoremove --purge -y \

@@ -1,8 +1,9 @@
-FROM python:3.14-slim-bookworm
+FROM python:3.14.10-slim-bookworm@sha256:e60ad028afdcdd14772a3d46decf0eaf616720f9102aeb4397a2045ff6718c3d
 
 ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright HOME=/opt/home
 RUN mkdir -p /opt/home && chmod 0777 /opt/home
-RUN pip install --no-cache-dir "playwright==1.62.0" \
+COPY constraints/playwright.txt /tmp/constraints.txt
+RUN pip install --no-cache-dir -c /tmp/constraints.txt "playwright==1.64.1" \
  && playwright install --with-deps chromium \
  && chmod -R a+rX /ms-playwright \
  && rm -rf /var/lib/apt/lists/*

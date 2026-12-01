@@ -1,4 +1,4 @@
-FROM python:3.14-slim-bookworm
+FROM python:3.14.10-slim-bookworm@sha256:e60ad028afdcdd14772a3d46decf0eaf616720f9102aeb4397a2045ff6718c3d
 
 ENV HOME=/opt/home
 
@@ -9,7 +9,8 @@ RUN apt-get update \
  && mkdir -p /opt/home \
  && chmod 0777 /opt/home \
  && rm -rf /var/lib/apt/lists/*
-RUN pip install --no-cache-dir "scrapling[fetchers]==0.4.15" \
+COPY constraints/scrapling.txt /tmp/constraints.txt
+RUN pip install --no-cache-dir -c /tmp/constraints.txt "scrapling[fetchers]==0.5.2" \
  && patchright install --with-deps chrome \
  && chmod -R a+rwX /opt/home
 WORKDIR /opt/abg

@@ -1,6 +1,7 @@
-FROM python:3.14-slim-bookworm
+FROM python:3.14.10-slim-bookworm@sha256:e60ad028afdcdd14772a3d46decf0eaf616720f9102aeb4397a2045ff6718c3d
 
-RUN pip install --no-cache-dir "curl_cffi==0.17.0"
+COPY constraints/curl_cffi.txt /tmp/constraints.txt
+RUN pip install --no-cache-dir -c /tmp/constraints.txt "curl_cffi==0.17.0"
 WORKDIR /opt/abg
 COPY probe.py /opt/abg/probe.py
 ENV ABG_PROVIDER=curl_cffi

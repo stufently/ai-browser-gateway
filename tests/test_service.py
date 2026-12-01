@@ -50,8 +50,8 @@ class ImageContractTests(unittest.TestCase):
         root = Path(__file__).resolve().parents[1]
         docker = (root / 'deploy/Dockerfile').read_text()
         compose = (root / 'deploy/compose.yaml').read_text()
-        self.assertIn('sha256:cad9a2c871761c413caa6fdd6441c783451e740a48aaeba60ae62a8b53525ef6', docker)
-        self.assertIn('sha256:eccaacfeed644c7de222ff047483568cb988dde95476fbaaf10ea2d04921bb66', docker)
+        self.assertIn('sha256:f57c4c23b985d95deea5bc5249e2f9c8a512b4cc9d5d3fd31900cbd2f5f0a604', docker)
+        self.assertIn('sha256:4e60c31615e83523afbb59773b25d055c0da9edcd5f80a4c6a6eebad49de1a25', docker)
         self.assertIn('127.0.0.1:${ABG_HOST_PORT:-8765}:8765', compose)
         self.assertNotIn('ABG_TOKEN:', compose)
         self.assertNotIn('/var/run/docker.sock', compose.split('monitor:')[1])
