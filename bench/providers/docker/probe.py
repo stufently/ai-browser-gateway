@@ -175,7 +175,21 @@ def _session_in() -> dict[str, Any] | None:
                and isinstance(c.get("domain", ""), str) and isinstance(c.get("path") or "/", str)]
     except (ValueError, KeyError, TypeError, AttributeError):
         return None
-    return {"ua": ua, "cookies": jar} if jar else None
+    if not jar:
+        return None
+    session = {"ua": ua, "cookies": jar}
+    ch = value.get("ch")
+    if isinstance(ch, dict) and set(ch) == {"brands", "mobile", "platform"}:
+        brands, mobile, platform = ch["brands"], ch["mobile"], ch["platform"]
+        if (isinstance(mobile, bool)
+                and isinstance(platform, str) and re.fullmatch(r"[ -~]{0,32}", platform)
+                and isinstance(brands, list) and 1 <= len(brands) <= 10
+                and all(isinstance(item, dict) and set(item) == {"brand", "version"}
+                        and all(isinstance(text, str) and re.fullmatch(r"[ -~]{1,64}", text)
+                                for text in item.values())
+                        for item in brands)):
+            session["ch"] = ch
+    return session
 
 
 def _cookie_domain(domain: str, host: str) -> str:
@@ -194,20 +208,76 @@ def _browser_session(context: Any, page: Any, url: str,
                      final_url: str) -> dict[str, Any] | None:
     # Cookies of a page reached by redirect to another host belong to that
     # host; they must never be filed under the one requested.
-    if urlparse(final_url).hostname != urlparse(url).hostname:
+    final_host = urlparse(final_url).hostname
+    if final_host != urlparse(url).hostname:
         return None
     try:
         cookies = context.cookies(url)
-        if page is None:
-            page = context.pages[0] if context.pages else None
-        ua = page.evaluate("navigator.userAgent") if page is not None else None
+        ua_page = page
+        if ua_page is None:
+            ua_page = context.pages[0] if context.pages else None
+        ua = ua_page.evaluate("navigator.userAgent") if ua_page is not None else None
     except Exception:
         return None
     if not cookies or not isinstance(ua, str) or not ua:
         return None
-    return {"ua": ua, "cookies": [{"name": c["name"], "value": c["value"],
-                                   "domain": c.get("domain") or "", "path": c.get("path") or "/"}
-                                  for c in cookies[:SESSION_MAX_COOKIES]]}
+    session = {"ua": ua, "cookies": [{"name": c["name"], "value": c["value"],
+                                     "domain": c.get("domain") or "", "path": c.get("path") or "/"}
+                                    for c in cookies[:SESSION_MAX_COOKIES]]}
+    try:
+        if page is None:
+            # Scrapling can leave an about:blank page without userAgentData.
+            page = next((candidate for candidate in reversed(context.pages)
+                         if urlparse(getattr(candidate, "url", "")).hostname == final_host), None)
+        if page is not None:
+            ch = page.evaluate("""() => {
+                const data = navigator.userAgentData;
+                if (!data) return null;
+                const {brands, mobile, platform} = data;
+                return {brands, mobile, platform};
+            }""")
+            if isinstance(ch, dict) and set(ch) == {"brands", "mobile", "platform"}:
+                brands, mobile, platform = ch["brands"], ch["mobile"], ch["platform"]
+                if (isinstance(mobile, bool)
+                        and isinstance(platform, str) and re.fullmatch(r"[ -~]{0,32}", platform)
+                        and isinstance(brands, list) and 1 <= len(brands) <= 10
+                        and all(isinstance(item, dict) and set(item) == {"brand", "version"}
+                                and all(isinstance(text, str) and re.fullmatch(r"[ -~]{1,64}", text)
+                                        for text in item.values())
+                                for item in brands)):
+                    session["ch"] = ch
+    except Exception:
+        # A failed hint read still leaves a usable browser session.
+        pass
+    return session
+
+
+def _client_hint_headers(ua: str, ch: dict[str, Any] | None) -> dict[str, str | None]:
+    if ch is None:
+        chrome = re.search(r"Chrome/([0-9]+)", ua)
+        if chrome is None:
+            # None removes curl_cffi's default impersonation headers.
+            return {"Sec-Ch-Ua": None, "Sec-Ch-Ua-Mobile": None, "Sec-Ch-Ua-Platform": None}
+        major = chrome.group(1)
+        platforms = (("Windows", "Windows"), ("Android", "Android"), ("Macintosh", "macOS"),
+                     ("Mac OS X", "macOS"), ("CrOS", "Chrome OS"), ("Linux", "Linux"))
+        ch = {
+            "brands": [{"brand": "Chromium", "version": major},
+                       {"brand": "Not.A/Brand", "version": "24"},
+                       {"brand": "Google Chrome", "version": major}],
+            "mobile": "Mobile" in ua,
+            "platform": next((name for token, name in platforms if token in ua), "Unknown"),
+        }
+
+    def quoted(value: str) -> str:
+        return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+    return {
+        "Sec-Ch-Ua": ", ".join(f'{quoted(item["brand"])};v={quoted(item["version"])}'
+                               for item in ch["brands"]),
+        "Sec-Ch-Ua-Mobile": "?1" if ch["mobile"] else "?0",
+        "Sec-Ch-Ua-Platform": quoted(ch["platform"]),
+    }
 
 
 def playwright_proxy(url: str) -> dict[str, str]:
@@ -857,7 +927,9 @@ class CurlCffiAdapter:
             # The replayed cookies keep no Secure flag or domain, so redirects
             # are followed by hand and only to https on the same host; any
             # other hop ends the replay at its 3xx.
-            kwargs.update(headers={"User-Agent": session["ua"]}, allow_redirects=False)
+            ua = session["ua"]
+            kwargs.update(headers={"User-Agent": ua, **_client_hint_headers(ua, session.get("ch"))},
+                          allow_redirects=False)
         # One client for the whole replay, so cookies set on a redirect reach
         # the next hop as they would in a browser.
         client = None

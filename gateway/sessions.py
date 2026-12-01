@@ -6,6 +6,7 @@ cf_clearance) instead of the challenge. Cookies are bound to the address that
 solved them, so only direct steps share a session.
 """
 from contextlib import contextmanager
+from copy import deepcopy
 import fcntl
 import json
 import os
@@ -27,12 +28,29 @@ _HOST = re.compile(r'[a-z0-9-]{1,63}(?:\.[a-z0-9-]{1,63})*')
 
 
 def _same(stored, session):
-    return stored['ua'] == session['ua'] and stored['cookies'] == session['cookies']
+    missing = object()
+    return (stored['ua'] == session['ua'] and stored['cookies'] == session['cookies']
+            and stored.get('ch', missing) == session.get('ch', missing))
+
+
+def _valid_client_hints(ch):
+    if not isinstance(ch, dict) or set(ch) != {'brands', 'mobile', 'platform'}:
+        return False
+    brands, mobile, platform = ch['brands'], ch['mobile'], ch['platform']
+    return (isinstance(mobile, bool)
+            and isinstance(platform, str) and re.fullmatch(r'[ -~]{0,32}', platform) is not None
+            and isinstance(brands, list) and 1 <= len(brands) <= 10
+            and all(isinstance(item, dict) and set(item) == {'brand', 'version'}
+                    and all(isinstance(text, str) and re.fullmatch(r'[ -~]{1,64}', text)
+                            for text in item.values())
+                    for item in brands))
 
 
 def valid_session(value):
-    """The probe's session shape: {"ua": str, "cookies": [{"name", "value"[, "domain", "path"]}...]}."""
-    if not isinstance(value, dict) or set(value) != {'ua', 'cookies'}:
+    """Validate the probe's cookies, User-Agent and optional Client Hints."""
+    if not isinstance(value, dict) or set(value) not in ({'ua', 'cookies'}, {'ua', 'cookies', 'ch'}):
+        return False
+    if 'ch' in value and not _valid_client_hints(value['ch']):
         return False
     ua, cookies = value.get('ua'), value.get('cookies')
     if not isinstance(ua, str) or not ua or len(ua) > 512 or any(ord(c) < 32 for c in ua):
@@ -72,7 +90,10 @@ class SessionStore:
             if self._clock() >= deadline:
                 del self._items[host]
                 return None
-            return {'ua': session['ua'], 'cookies': [dict(c) for c in session['cookies']]}
+            result = {'ua': session['ua'], 'cookies': [dict(c) for c in session['cookies']]}
+            if 'ch' in session:
+                result['ch'] = deepcopy(session['ch'])
+            return result
 
     def put(self, host, session):
         if not host or not valid_session(session):
@@ -149,7 +170,7 @@ class FileSessionStore:
         if self._clock() >= deadline:
             self.drop(host, session)
             return None
-        return {'ua': session['ua'], 'cookies': session['cookies']}
+        return session
 
     def put(self, host, session):
         path = self._path(host)

@@ -479,7 +479,12 @@ class ProbeSessionTests(unittest.TestCase):
 
     def test_curl_replays_user_agent_with_impersonation(self):
         calls, _ = self.curl_chain({'ABG_SESSION': json.dumps(SESSION)}, [(200, 'https://a.test/')])
-        self.assertEqual(calls[0][1]['headers'], {'User-Agent': SESSION['ua']})
+        self.assertEqual(calls[0][1]['headers'], {
+            'User-Agent': SESSION['ua'],
+            'Sec-Ch-Ua': '"Chromium";v="153", "Not.A/Brand";v="24", "Google Chrome";v="153"',
+            'Sec-Ch-Ua-Mobile': '?0',
+            'Sec-Ch-Ua-Platform': '"Unknown"',
+        })
         self.assertEqual(calls[0][1]['impersonate'], 'chrome')
 
     def test_curl_ignores_absent_or_broken_session(self):
