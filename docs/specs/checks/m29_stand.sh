@@ -18,7 +18,7 @@ set -euo pipefail
 
 provider="${1:?provider}"
 case "$provider" in patchright|scrapling) ;; *) echo "FAIL: неизвестный провайдер $provider"; exit 1 ;; esac
-IMG=ghcr.io/stufently/ai-browser-gateway-oneshot@sha256:59031eef8b63c73cc6892178d37e2cea83e7b67db27268be76db361db180dfa5
+IMG="${ABG_STAND_IMAGE:-ghcr.io/stufently/ai-browser-gateway-oneshot@sha256:59031eef8b63c73cc6892178d37e2cea83e7b67db27268be76db361db180dfa5}"
 PY=python:3.14.7-slim-bookworm@sha256:82bc3c539b8813ada9d68c63b40158fa002f7f33de9bf3312a3dfdc0620dff56
 GOST=gogost/gost:3.3.3@sha256:f266f957c6e4f8d433ed23202a5745fa4969d08f3f0ef034fb9357345e16ad67
 SECRET='p@ss1'

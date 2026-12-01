@@ -11,6 +11,9 @@
   `Sec-Ch-Ua*` с UA браузера при повторе сессии в curl_cffi; M32 — детект
   AWS WAF (202 + `x-amzn-waf-action`) и DataDome после замера на живой цели;
   затем замер pydoll 3 / zendriver на DataDome/Kasada (исследование).
+  01.12: спеки `docs/specs/m30-deps-refresh.md` и `m31-client-hints.md` со
+  стендами `docs/specs/checks/m30_*`, `m31_*` (plan-ревью Codex и agy учтено);
+  M30 отдана исполнителю `cx`, M31 — после приёмки M30.
 
 - [x] **M29: пароль прокси вне окружения браузера (COMPLETED 26.11.2026).**
   Влито в `main` (CHANGELOG). Приёмка: 7/7, Codex — три прохода (две
