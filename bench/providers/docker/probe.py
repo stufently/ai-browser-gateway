@@ -1860,12 +1860,13 @@ _SCRAPLING_CF_RULES = frozenset({
 
 
 def _scrapling_needs_cf_solver(
-    page: Any, recorded_docs: list[tuple[int | None, Any]] | None, detector: Any,
-) -> bool:
+    page: Any, recorded_docs: list[tuple[int | None, Any]], detector: Any,
+) -> bool | None:
+    """Return None if the page content could not be read."""
     try:
         content = page.content()
     except Exception:
-        return True
+        return None
 
     status, headers = recorded_docs[-1] if recorded_docs else (None, None)
     _, markers = detect_challenge(status, headers, content)
@@ -1884,6 +1885,53 @@ def _scrapling_needs_cf_solver(
                               "http://challenges.cloudflare.com/"))
         for frame in page.frames
     )
+
+
+class _ScraplingNavigation:
+    def __init__(self) -> None:
+        self.documents: list[tuple[int | None, Any]] = []
+        self.requests = 0
+        self.failures = 0
+
+    def snapshot(self, page: Any) -> tuple[str, int, int, int]:
+        return page.url, len(self.documents), self.requests, self.failures
+
+
+def _scrapling_poll_for_cf(
+    page: Any, navigation: _ScraplingNavigation | None, detector: Any,
+) -> bool:
+    if navigation is None:
+        navigation = _ScraplingNavigation()
+    detected = _scrapling_needs_cf_solver(page, navigation.documents, detector)
+    if detected is True:
+        return True
+
+    previous = navigation.snapshot(page)
+    quiet_steps = 0
+    for _ in range(20):
+        deadline = _DEADLINE
+        if deadline is not None and deadline.end is not None:
+            try:
+                if deadline.remaining_s() < 1:
+                    return False
+            except TimeoutError:
+                return False
+
+        page.wait_for_timeout(250)
+        detected = _scrapling_needs_cf_solver(page, navigation.documents, detector)
+        if detected is True:
+            return True
+
+        current = navigation.snapshot(page)
+        _, documents, requests, failures = current
+        if detected is False and current == previous and requests <= documents + failures:
+            quiet_steps += 1
+            if quiet_steps == 4:
+                return False
+        else:
+            quiet_steps = 0
+        previous = current
+    return detected is None
 
 
 class ScraplingAdapter:
@@ -1915,14 +1963,14 @@ class ScraplingAdapter:
         if self._relay is not None:
             self._cancel_auth = _cancel_auth_handler()
         self.session = StealthySession(**options)
-        self._recorded_docs: list[tuple[int | None, Any]] | None = None
+        self._navigation: _ScraplingNavigation | None = None
         original = getattr(self.session, "_cloudflare_solver", None)
         if callable(original):
             detector = getattr(type(self.session), "_detect_cloudflare", None)
 
             def _solve_cloudflare_if_needed(page: Any, _attempts: int = 0) -> Any:
                 # The solver calls itself through the session on retries.
-                if _attempts > 0 or _scrapling_needs_cf_solver(page, self._recorded_docs, detector):
+                if _attempts > 0 or _scrapling_poll_for_cf(page, self._navigation, detector):
                     return original(page, _attempts)
                 return None
 
@@ -1935,7 +1983,8 @@ class ScraplingAdapter:
         fetch_kwargs: dict[str, Any] = {"solve_cloudflare": self.solve_cloudflare}
         if _DEADLINE is not None and _DEADLINE.end is not None:
             fetch_kwargs["timeout"] = _bound_timeout_ms(120_000)
-        recorded_docs: list[tuple[int | None, Any]] = []
+        navigation = _ScraplingNavigation()
+        recorded_docs = navigation.documents
 
         def _page_setup(page: Any) -> None:
             if self._cancel_auth is not None:
@@ -1950,21 +1999,40 @@ class ScraplingAdapter:
                         recorded_docs.append((response.status, response.headers))
                 except Exception:
                     pass
-            page.on("response", _on_response)
-            hooked.append((page, _on_response))
 
-        hooked: list[tuple[Any, Any]] = []
+            def _is_main_navigation(request: Any) -> bool:
+                try:
+                    return request.is_navigation_request() and request.frame is page.main_frame
+                except Exception:
+                    return False
+
+            def _on_request(request: Any) -> None:
+                if _is_main_navigation(request):
+                    navigation.requests += 1
+
+            def _on_request_failed(request: Any) -> None:
+                if _is_main_navigation(request):
+                    navigation.failures += 1
+
+            for event, callback in (
+                ("response", _on_response),
+                ("request", _on_request),
+                ("requestfailed", _on_request_failed),
+            ):
+                page.on(event, callback)
+                hooked.append((page, event, callback))
+
+        hooked: list[tuple[Any, str, Any]] = []
         fetch_kwargs["page_setup"] = _page_setup
-        self._recorded_docs = recorded_docs
+        self._navigation = navigation
         try:
             response = self.session.fetch(url, **fetch_kwargs)
         finally:
-            self._recorded_docs = None
-            # Scrapling reuses its page across fetches: drop our listener so
-            # later navigations do not keep recording into a stale list.
-            for hooked_page, callback in hooked:
+            self._navigation = None
+            # Scrapling reuses pages across fetches. Drop this fetch's listeners.
+            for hooked_page, event, callback in hooked:
                 try:
-                    hooked_page.remove_listener("response", callback)
+                    hooked_page.remove_listener(event, callback)
                 except Exception:
                     pass
         body = getattr(response, "body", b"")
