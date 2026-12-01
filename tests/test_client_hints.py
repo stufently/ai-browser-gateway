@@ -57,15 +57,20 @@ INVALID_HINTS = {
     'not a list': dict(CH, brands=CH['brands'][0]),
     'not a brand mapping': dict(CH, brands=['Chromium']),
     'extra brand key': dict(CH, brands=[dict(CH['brands'][0], extra=True)]),
+    'extra string brand key': dict(CH, brands=[dict(CH['brands'][0], extra='x')]),
     'missing brand key': dict(CH, brands=[{'brand': 'Chromium'}]),
     'too long brand': dict(CH, brands=[{'brand': 'a' * 65, 'version': '158'}]),
     'too long version': dict(CH, brands=[{'brand': 'Chromium', 'version': '1' * 65}]),
     'empty version': dict(CH, brands=[{'brand': 'Chromium', 'version': ''}]),
     'non-ASCII brand': dict(CH, brands=[{'brand': 'ブラウザ', 'version': '158'}]),
     'non-ASCII version': dict(CH, brands=[{'brand': 'Chromium', 'version': '１５８'}]),
+    'CRLF brand': dict(CH, brands=[{'brand': 'Chrom\r\nium', 'version': '1'}]),
+    'LF version': dict(CH, brands=[{'brand': 'A', 'version': '1\n'}]),
+    'tab version': dict(CH, brands=[{'brand': 'A', 'version': '1\t'}]),
     'non-string version': dict(CH, brands=[{'brand': 'Chromium', 'version': 158}]),
     'non-bool mobile': dict(CH, mobile=1),
     'non-string platform': dict(CH, platform=False),
+    'non-ASCII platform': dict(CH, platform='Linuxé'),
     'control character in platform': dict(CH, platform='Linux\n'),
     'too long platform': dict(CH, platform='a' * 33),
 }
@@ -83,6 +88,15 @@ class ClientHintsProbeTests(unittest.TestCase):
 
     def test_browser_hints_serialize_in_brand_order(self):
         self.assertEqual(self.hint_headers(UA, CH), CHROME_HEADERS)
+
+    def test_browser_hints_preserve_non_default_brand_order(self):
+        hints = dict(CH, brands=[
+            {'brand': 'Not=A?Brand', 'version': '99'},
+            {'brand': 'Google Chrome', 'version': '158'},
+            {'brand': 'Chromium', 'version': '158'},
+        ])
+        self.assertEqual(self.hint_headers(UA, hints)['Sec-Ch-Ua'],
+                         '"Not=A?Brand";v="99", "Google Chrome";v="158", "Chromium";v="158"')
 
     def test_structured_strings_escape_quotes_and_backslashes(self):
         hints = {
@@ -103,6 +117,7 @@ class ClientHintsProbeTests(unittest.TestCase):
             ('Macintosh; Intel Mac OS X 10_15_7', 'macOS', '?0'),
             ('Intel Mac OS X 10_15_7', 'macOS', '?0'),
             ('Linux; Android 15; Mobile', 'Android', '?1'),
+            ('Linux; Android 15', 'Android', '?0'),
             ('X11; CrOS x86_64; Linux', 'Chrome OS', '?0'),
             ('Other OS', 'Unknown', '?0'),
         ):
