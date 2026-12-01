@@ -18,8 +18,15 @@
 | `cf_passed_gitlab_signin_200.html` | страница входа ПОСЛЕ пройденного вызова (scrapling, есть `cf_clearance`); содержит слово `recaptcha`; значения `csrf-token`/`authenticity_token` затёрты | `gitlab.com/users/sign_in`, `200`, снято 24.11.2026 |
 | `cf_passed_scrapingcourse_200.html` | страница ПОСЛЕ пройденного вызова; встроенный `turnstile/v0/api.js` | `scrapingcourse.com/cloudflare-challenge`, `200`, снято 24.11.2026 |
 | `cf_jsd_turnstile_widget_200.html` | обычная страница `200`: пассивный JSD-скрипт и встроенный виджет Turnstile с тестовым ключом | `nowsecure.nl`, `200`, снято 24.11.2026 |
+| `awswaf_challenge_202.html` | заглушка AWS WAF challenge: `gokuProps`, `token.awswaf.com/…/challenge.js`, `AwsWafIntegration.getToken()` с перезагрузкой; ответ `202`, `x-amzn-waf-action: challenge` | `imdb.com`, снято 01.12.2026 |
+| `awswaf_captcha_405.html` | заглушка AWS WAF CAPTCHA: `captcha.awswaf.com/…/captcha.js`, `CaptchaScript.renderCaptcha`; ответ `405`, `x-amzn-waf-action: captcha` | `uitinvlaanderen.be`, снято 01.12.2026 |
+| `awswaf_sdk_page_200.html` | настоящая страница `200` с SDK `captcha-sdk.awswaf.com/jsapi.js` и загрузчиком Turnstile (контроль ложного срабатывания) | `cityline.com`, снято 01.12.2026 |
+| `datadome_device_check_403.html` | заглушка DataDome `rt:'i'` (проверка устройства), `ct.captcha-delivery.com/i.js`; ответ `403` | `etsy.com`, снято 01.12.2026 |
+| `datadome_captcha_403.html` | заглушка DataDome `rt:'c'` (капча), `ct.captcha-delivery.com/c.js`; ответ `403` | `tripadvisor.com`, снято 01.12.2026 |
+| `datadome_device_check_cf_jsd_403.html` | заглушка DataDome `rt:'i'` за Cloudflare с пассивным JSD-скриптом; `server: cloudflare` | `g2.com`, снято 01.12.2026 |
+| `waf_vendor_headers.json` | статус и подмножество заголовков ответа к шести файлам выше и контроль DataDome на настоящей `200` (кука `datadome`, `vinted.fr`) | curl_cffi, снято 01.12.2026 |
 
-Ray ID в заглушках и в JSD-пути заменён на `RAYREDACTED0000`; ничего секретного в файлах нет.
+Ray ID в заглушках и в JSD-пути заменён на `RAYREDACTED0000`; у AWS WAF `key`/`iv`/`context` в `gokuProps`, у DataDome `cid`/`hsh`/`e`/`cookie` и значения кук заменены на `REDACTED`; ничего секретного в файлах нет.
 
 ## Почему длины текста НЕ хватает
 

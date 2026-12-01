@@ -1,0 +1,34 @@
+{
+  "_note": "Real response headers (subset) captured 2026-12-01 with curl_cffi; cookie values replaced with REDACTED. Keys are fixture names; datadome_200_control has no body fixture (the page is ordinary and not stored).",
+  "awswaf_challenge_202.html": {"status": 202, "headers": {
+    "content-type": "text/html; charset=UTF-8", "server": "Server",
+    "x-amzn-waf-action": "challenge", "cache-control": "no-store, max-age=0",
+    "access-control-allow-origin": "*", "access-control-allow-methods": "OPTIONS,GET,POST",
+    "access-control-expose-headers": "x-amzn-waf-action", "x-cache": "Miss from cloudfront"}},
+  "awswaf_captcha_405.html": {"status": 405, "headers": {
+    "server": "awselb/2.0", "x-amzn-waf-action": "captcha",
+    "cache-control": "no-store, max-age=0", "content-type": "text/html; charset=UTF-8",
+    "access-control-allow-origin": "*", "access-control-allow-methods": "OPTIONS,GET,POST",
+    "access-control-expose-headers": "x-amzn-waf-action"}},
+  "awswaf_sdk_page_200.html": {"status": 200, "headers": {
+    "server": "CloudFront", "content-type": "text/html", "x-cache": "Error from cloudfront",
+    "content-security-policy": "default-src 'self'; script-src 'report-sample' 'self' *.awswaf.com challenges.cloudflare.com"}},
+  "datadome_device_check_403.html": {"status": 403, "headers": {
+    "content-type": "text/html;charset=utf-8", "server": "DataDome", "x-datadome": "protected",
+    "x-datadome-cid": "REDACTED", "x-dd-b": "259",
+    "access-control-expose-headers": "x-dd-b, x-set-cookie",
+    "set-cookie": "datadome=REDACTED; Max-Age=31536000; Domain=.etsy.com; Path=/; Secure; SameSite=Lax"}},
+  "datadome_captcha_403.html": {"status": 403, "headers": {
+    "content-type": "text/html;charset=utf-8", "server": "DataDome", "x-datadome": "protected",
+    "x-datadome-cid": "REDACTED", "x-dd-b": "2",
+    "access-control-expose-headers": "x-dd-b, x-set-cookie",
+    "set-cookie": "datadome=REDACTED; Max-Age=31104000; Domain=.tripadvisor.com; Path=/; Secure; SameSite=Lax"}},
+  "datadome_device_check_cf_jsd_403.html": {"status": 403, "headers": {
+    "content-type": "text/html;charset=utf-8", "server": "cloudflare", "x-datadome": "protected",
+    "x-datadome-cid": "REDACTED", "x-dd-b": "259",
+    "access-control-expose-headers": "x-dd-b, x-set-cookie",
+    "set-cookie": "datadome=REDACTED; Max-Age=31536000; Domain=.g2.com; Path=/; Secure; SameSite=Lax"}},
+  "datadome_200_control": {"status": 200, "headers": {
+    "content-type": "text/html; charset=utf-8", "server": "cloudflare", "x-powered-by": "Next.js",
+    "set-cookie": "datadome=REDACTED; Max-Age=-1; Domain=.www.vinted.fr; Path=/"}}
+}
