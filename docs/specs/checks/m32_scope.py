@@ -26,6 +26,8 @@ NEW_NAMES_OK = {"bench/providers/docker/probe.py", "tests/test_detect.py",
 # Где разрешены новые импорты.
 NEW_IMPORTS_OK = {"tests/test_detect.py", "tests/test_probe.py", "tests/test_gateway_product.py"}
 DEFS = (ast.FunctionDef, ast.AsyncFunctionDef)
+# Модульные хуки unittest влияют на все тесты файла.
+MODULE_HOOKS = {"setUpModule", "tearDownModule", "load_tests"}
 
 
 def text(source, node):
@@ -48,7 +50,10 @@ def units(source):
             found[node.name] = "\n".join(map(str, header))
             for item in node.body:
                 if isinstance(item, DEFS):
-                    found[f"{node.name}.{item.name}"] = text(source, item)
+                    key = f"{node.name}.{item.name}"
+                    found[key] = text(source, item)
+                    if item.decorator_list:
+                        found[f"decorated:{key}"] = ""
         elif isinstance(node, (ast.Assign, ast.AnnAssign)):
             targets = node.targets if isinstance(node, ast.Assign) else [node.target]
             names = [t.id for t in targets if isinstance(t, ast.Name)]
@@ -80,6 +85,18 @@ def main(base):
         added = sorted(set(after) - set(before))
         if added and path not in NEW_NAMES_OK:
             failures.append(f"{path}: новые имена {added}")
+        for name in added:
+            owner, _, member = name.partition(".")
+            if name.startswith("decorated:"):
+                cls = name.split(":", 1)[1].partition(".")[0]
+                if cls in before:
+                    failures.append(f"{path}: декоратор у метода существующего класса {name}")
+            elif member and owner in before and not member.startswith("test_"):
+                # В существующий класс — только новые test_-методы: setUp,
+                # setUpClass и помощники меняют поведение старых тестов.
+                failures.append(f"{path}: новый не-test метод в существующем классе {name}")
+            elif name in MODULE_HOOKS:
+                failures.append(f"{path}: модульный хук {name}")
         if old_imports - new_imports:
             failures.append(f"{path}: удалены импорты {sorted(old_imports - new_imports)}")
         if new_imports - old_imports and path not in NEW_IMPORTS_OK:

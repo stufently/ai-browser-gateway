@@ -111,7 +111,10 @@ one-shot 0.1.9 (`sha256:1b371cfb…3ca0`).
   дописывания семи имён в тест провенанса, замороженные пробы зелёные,
   чекеры M24/M25/M27 печатают `ok`. Чекер границ `m32_scope.py` на эталоне
   `ok`; на копии с изменённым `JS_CHALLENGE_WAIT_MS`, `_await_reload` и
-  старым тестом `JsChallengeReloadTests` — отказ с именами всех трёх.
+  старым тестом `JsChallengeReloadTests` — отказ с именами всех трёх; на
+  копии с `setUp` и `@skip`-тестом в существующем классе и `setUpModule` —
+  отказ по всем трём. Чекер детектора на копии эталона с прежней
+  регуляркой `[^}]*?` — отказ «патологические тела DataDome за 10 с».
   (Живой прогон ниже — на ранней версии эталона, где заголовок AWS решал
   сам; на этих целях тело и заголовок приходят вместе, исход тот же.)
 - **Живой прогон эталона** (образ 0.1.9 с примонтированными `bench/`,
@@ -149,10 +152,16 @@ one-shot 0.1.9 (`sha256:1b371cfb…3ca0`).
 исполнителя) считает имена вендорных правил по `status`, `folded` (или
 `None`) и `text` (тело после той же нормализации, что и сейчас).
 
-**AWS WAF** (только при `status` 202 или 405 и только когда в `text` есть
-обе подстроки `gokuProps` и `AwsWafIntegration`, с учётом регистра):
-- `body_awswaf_captcha`: есть ещё `CaptchaScript.renderCaptcha`;
-- `body_awswaf_challenge`: `CaptchaScript.renderCaptcha` нет;
+**AWS WAF** (только когда в `text` есть обе подстроки `gokuProps` и
+`AwsWafIntegration`, с учётом регистра; каждый вид — только на своём
+статусе):
+- `body_awswaf_captcha`: есть ещё `CaptchaScript.renderCaptcha` и
+  `status == 405`;
+- `body_awswaf_challenge`: `CaptchaScript.renderCaptcha` нет и
+  `status == 202`;
+- вид не совпал со статусом (challenge на 405, captcha на 202, любое тело
+  AWS на 200/403/404) — правило AWS не срабатывает вовсе, вердикт как на
+  BASE (например, 405 с примером challenge → `("none", ())`);
 - `header_awswaf_challenge` пишется в имена, только когда сработало
   `body_awswaf_challenge`, а `header_awswaf_captcha` — только при
   `body_awswaf_captcha`. Условие для обоих: в `folded` есть ключ ровно
@@ -164,8 +173,15 @@ one-shot 0.1.9 (`sha256:1b371cfb…3ca0`).
   остаётся `none` и уходит в браузер по `content_missing`.
 
 **DataDome** (только при `status == 403`):
-- тело: в `text.lower()` есть `captcha-delivery.com`, и регулярка
-  `var\s+dd\s*=\s*\{[^}]*?['"]rt['"]\s*:\s*['"]([a-z])['"]` находит `rt`.
+- тело: в `text.lower()` есть `captcha-delivery.com`; `rt` ищется ЛИНЕЙНО
+  и только у ПЕРВОГО открытия объекта: регулярка
+  `var[ \t\r\n]{1,16}dd[ \t\r\n]{0,16}=[ \t\r\n]{0,16}\{` (`search`),
+  затем окно `text[конец_совпадения : конец_совпадения + 512]`, обрезанное
+  по первой `}`, и в окне — `['"]rt['"][ \t\r\n]{0,16}:[ \t\r\n]{0,16}['"]([a-z])['"]`.
+  Регулярка с `[^}]*?` по всему телу запрещена: на теле из повторяющихся
+  незакрытых `var dd={` она квадратична (замер постановщика: 1,3 МБ — больше
+  120 с, линейный разбор — 0,08 с; на BASE то же тело — 0,08 с). Чекер
+  гоняет три патологических тела в подпроцессе с пределом 10 с.
   `rt == "i"` даёт `body_datadome_device_check`, `rt == "c"` —
   `body_datadome_captcha`, любое другое значение или его отсутствие —
   ничего (и заголовок тогда тоже не именуется);
@@ -197,10 +213,14 @@ Qrator. Вердикт заголовка `cf-mitigated`, `body_enough` и ви�
 
 **`accept_page`:** первой проверкой после проверки типа `status` (до ветки
 `403`):
-`if 400 <= status <= 499 and status != 429 and result.challenge == C.captcha: return False, F.interactive_challenge`.
-Следствие, принятое сознательно: обычный виджет капчи на `403` (вердикт
-`captcha` по существующему правилу) теперь тоже идёт к человеку, а не в
-браузер. `429` остаётся за своей веткой.
+`if status in (403, 405) and result.challenge == C.captcha: return False, F.interactive_challenge`.
+Только эти два статуса: прочие 4xx с капчей (404, 401, 400) сохраняют
+прежний исход `content_mismatch` → `give_up`, `429` — `http_429`; это
+стражи в чекере. Следствие, принятое сознательно: обычный виджет капчи на
+`403` (вердикт `captcha` по существующему правилу) теперь тоже идёт к
+человеку, а не в браузер. Различить вендора по `ChallengeType` нельзя, а
+браузер такой виджет не решает (клик Turnstile M25 срабатывает только на
+заглушке Cloudflare с `cf-mitigated`, а она даёт `suspected`, не `captcha`).
 
 ## Что сделать
 
@@ -212,6 +232,14 @@ Qrator. Вердикт заголовка `cf-mitigated`, `body_enough` и ви�
   `test_provenance_covers_every_rule_and_nothing_else` (дописать семь имён);
 - `tests/test_probe.py`, `tests/test_gateway_product.py`: только новые тесты.
 
+Чекер `m32_scope.py` (AC-009) сверяет исходники с BASE: в существующие
+тестовые классы можно добавлять ТОЛЬКО новые методы `test_*` без
+декораторов (никаких `setUp`/`setUpClass`/помощников/`@skip`/`@patch` —
+используй `with patch…`). Помощники и фикстуры — в новых классах или на
+верхнем уровне; модульные хуки (`setUpModule`, `tearDownModule`,
+`load_tests`) запрещены. В `gateway/product.py` новых имён нет, в
+`probe.py` новые верхнеуровневые имена разрешены (помощник, регулярки).
+
 Тесты (`unittest`, без сети). Тела берутся только из фикстур, заголовки —
 из `waf_vendor_headers.json`. У каждого отрицательного теста проверяется
 ПРИЧИНА:
@@ -221,10 +249,13 @@ Qrator. Вердикт заголовка `cf-mitigated`, `body_enough` и ви�
   (заголовок не именуется); заголовок AWS другого вида, чем тело;
   202 от API без заголовка; cityline 200;
   только `gokuProps` и только `AwsWafIntegration`; тело AWS на 200/404/403;
+  тело challenge на 405 и тело captcha на 202;
   заголовок AWS с пустым телом и не на своём статусе; тело DataDome на 200 и
   на 429; заголовки DataDome на 403 без `var dd=`; `rt:'b'`; `var dd=` без
   `captcha-delivery.com`; `captcha-delivery.com` без `var dd=`;
 - `cf-mitigated` по-прежнему выше AWS;
+- патологическое тело DataDome (≥1 МБ повторяющихся незакрытых `var dd={`)
+  обрабатывается быстрее 2 с (страж; на BASE зелёный);
 - patchright (поддельная страница, по образцу `JsChallengeReloadTests`):
   - первый документ `202` с телом `awswaf_challenge_202.html` и
     перезагрузкой на `200` — результат `200` и тело настоящей страницы;
@@ -234,11 +265,13 @@ Qrator. Вердикт заголовка `cf-mitigated`, `body_enough` и ви�
     (`waited == 0`), результат `403`;
 - `accept_page` и `run_product`: `405`/`403` + `captcha` дают `human` за
   одну попытку; `202` + `javascript_required` → браузер; `429` + `captcha`
-  → `http_429` (без изменений).
+  → `http_429`, `404` + `captcha` → `content_mismatch`/`give_up` (без
+  изменений).
 
 Каждый новый тест НОВОГО поведения обязан падать на BASE (проверь, откатив
 код). Исключение — тесты-стражи сохранённого поведения, которые на BASE
 зелёные по замыслу: отрицательные контроли детектора, `429 + captcha`,
+`404 + captcha`, патологическое тело,
 `202 + javascript_required` → браузер в `accept_page`/`run_product`,
 отсутствие ожидания на `403` DataDome. Их список — в `note` AC-001.
 
@@ -269,7 +302,7 @@ Qrator. Вердикт заголовка `cf-mitigated`, `body_enough` и ви�
 - **AC-001.** Полный сьют и замороженные пробы зелёные:
   `bash -c 'docker run --rm --network none --user 1002:1002 -v "$PWD":/work:ro -w /work -e HOME=/tmp -e PYTHONDONTWRITEBYTECODE=1 -e PYTHONHASHSEED=0 python:3.14.7-slim-bookworm@sha256:82bc3c539b8813ada9d68c63b40158fa002f7f33de9bf3312a3dfdc0620dff56 python3 -m unittest discover -q -s tests -t . && docker run --rm --network none --user 1002:1002 -v "$PWD":/work:ro -w /work -e HOME=/tmp -e PYTHONDONTWRITEBYTECODE=1 -e PYTHONHASHSEED=0 python:3.14.7-slim-bookworm@sha256:82bc3c539b8813ada9d68c63b40158fa002f7f33de9bf3312a3dfdc0620dff56 python3 -m unittest -q tests.probe_m9_transport tests.probe_m10_product tests.probe_m11_api_cli tests.probe_m12_service tests.probe_m12_service_regressions tests.probe_m13_late_container'`
 - **AC-002.** Чекеры вехи и фикстуры не изменены, чекер детектора печатает ok:
-  `bash -c 'printf "%s\n" "ad4e09802252388a1235707ed9aa74d200f747cdfb247f86e158b2a130108443  docs/specs/checks/m32_vendor_detector.py" "ab060b41071526f3d2dafd2976ce205ccf1e640e08b00b9c5a8336856ab71374  docs/specs/checks/m32_scope.py" "d08e4c87aefd4c15b0a2cdfb95bf3d81f6e0fe5b219ceab0eec9f4a636d1758e  tests/fixtures/awswaf_captcha_405.html" "3327c83919faaf45358d76caa773e9528b3fb251592b3835248dcafb30a3d0b1  tests/fixtures/awswaf_challenge_202.html" "f330b293cb28c7c2c47e699d785effc1c4fe4081f4e13a3bcd1fe120b94adf28  tests/fixtures/awswaf_sdk_page_200.html" "089e4471eca2850904be3f7c30e2bf86cf5a3a12bfabbf843cd2a2cdee80651b  tests/fixtures/datadome_captcha_403.html" "34c7dac895d65d40e72f15895af0714cc27aac6ad61be58ed7151f096eeccdbf  tests/fixtures/datadome_device_check_403.html" "35f25fe29845036b3b5c56d7ccea71d9778aec5d03e695c6179c10cb7c9c5cdc  tests/fixtures/datadome_device_check_cf_jsd_403.html" "33a8e8befacd89f970b974f6126014c95a0026cf9f0b062c0acad6505a9de81d  tests/fixtures/waf_vendor_headers.json" | sha256sum -c --quiet && test "$(docker run --rm --network none --user 1002:1002 -v "$PWD":/work:ro -w /work -e HOME=/tmp -e PYTHONDONTWRITEBYTECODE=1 python:3.14.7-slim-bookworm@sha256:82bc3c539b8813ada9d68c63b40158fa002f7f33de9bf3312a3dfdc0620dff56 python3 docs/specs/checks/m32_vendor_detector.py)" = ok'`
+  `bash -c 'printf "%s\n" "a73b750ada46c092f088abd4f43ec064a27b43a358ae2d937f1ee56dc3e21431  docs/specs/checks/m32_vendor_detector.py" "8e789b5538cd637385da5692ae91ff41c811bc21867d96abb6ebbfba158b8ea1  docs/specs/checks/m32_scope.py" "d08e4c87aefd4c15b0a2cdfb95bf3d81f6e0fe5b219ceab0eec9f4a636d1758e  tests/fixtures/awswaf_captcha_405.html" "3327c83919faaf45358d76caa773e9528b3fb251592b3835248dcafb30a3d0b1  tests/fixtures/awswaf_challenge_202.html" "f330b293cb28c7c2c47e699d785effc1c4fe4081f4e13a3bcd1fe120b94adf28  tests/fixtures/awswaf_sdk_page_200.html" "089e4471eca2850904be3f7c30e2bf86cf5a3a12bfabbf843cd2a2cdee80651b  tests/fixtures/datadome_captcha_403.html" "34c7dac895d65d40e72f15895af0714cc27aac6ad61be58ed7151f096eeccdbf  tests/fixtures/datadome_device_check_403.html" "35f25fe29845036b3b5c56d7ccea71d9778aec5d03e695c6179c10cb7c9c5cdc  tests/fixtures/datadome_device_check_cf_jsd_403.html" "33a8e8befacd89f970b974f6126014c95a0026cf9f0b062c0acad6505a9de81d  tests/fixtures/waf_vendor_headers.json" | sha256sum -c --quiet && test "$(docker run --rm --network none --user 1002:1002 -v "$PWD":/work:ro -w /work -e HOME=/tmp -e PYTHONDONTWRITEBYTECODE=1 python:3.14.7-slim-bookworm@sha256:82bc3c539b8813ada9d68c63b40158fa002f7f33de9bf3312a3dfdc0620dff56 python3 docs/specs/checks/m32_vendor_detector.py)" = ok'`
 - **AC-003.** Чекеры прошлых вех детектора и браузера печатают ok:
   `bash -c 'for c in m24_cf_detector m25_turnstile_click m27_proxy_relay; do test "$(docker run --rm --network none --user 1002:1002 -v "$PWD":/work:ro -w /work -e HOME=/tmp -e PYTHONDONTWRITEBYTECODE=1 python:3.14.7-slim-bookworm@sha256:82bc3c539b8813ada9d68c63b40158fa002f7f33de9bf3312a3dfdc0620dff56 timeout 300 python3 docs/specs/checks/$c.py)" = ok || exit 1; done'`
 - **AC-004.** Тесты вехи используют все шесть новых фикстур и файл заголовков:
@@ -287,15 +320,21 @@ Qrator. Вердикт заголовка `cf-mitigated`, `body_enough` и ви�
 
 Живые критерии (AC-005…AC-008) ходят в сеть с адреса хоста. Сбой сети
 или DNS, либо цель отдала не ту защиту (imdb не 202, uitinvlaanderen не
-405, tripadvisor не 403 с `var dd=`, cityline не 200) — это `blocked`, код
-не правится. Отличить «цель отдала другое» от «детектор пропустил»
+405, tripadvisor не 403 с `var dd=`, cityline не 200 или 200 без
+`captcha-sdk.awswaf.com` в теле) — это `blocked`, код не правится. Отличить «цель отдала другое» от «детектор пропустил»
 разрешено ОДНИМ диагностическим прогоном на упавший критерий: проба
 curl_cffi напрямую, как в AC-007, но с адресом цели упавшего критерия
 (`.content` у one-shot при `ok:false` пустой, а проба отдаёт тело). В
 `note` записываются `status`, `challenge`, `challenge_markers`, заголовки
 `x-amzn-waf-action`/`x-datadome`/`server` и первые 1500 символов `.html`.
-Если там заглушка вендора, а вердикт не тот, — это `fail`, а не
-`blocked`. Проверено постановщиком: такая проба в образе 0.1.9
+Ограничение: диагностика — это ВТОРОЙ запрос, и цель вправе ответить
+иначе, чем в прогоне критерия. Поэтому `fail` ставится, только если
+диагностика вернула тот же статус, что упавшая попытка критерия, в теле
+заглушка того же вендора, а вердикт детектора не тот, что требует спека
+(детектор на этой заглушке детерминирован — это дефект кода). Если
+статус или вид защиты в диагностике другие, чем в прогоне критерия, —
+`blocked` с обоими ответами в `note`: сменившийся ответ цели не дефект
+шлюза. Проверено постановщиком: такая проба в образе 0.1.9
 (`--entrypoint python3`, `ABG_PROVIDER=curl_cffi`) отдаёт `status`,
 `headers`, `challenge_markers` и `html`. В `note` AC-005 обязательно
 записать исход patchright (статус, вердикт, время), в `note` AC-007 —
@@ -333,7 +372,9 @@ curl_cffi напрямую, как в AC-007, но с адресом цели у
 - снять `captcha-delivery.com`;
 - заголовок DataDome решает без тела;
 - вердикт `rt:'i'` → `javascript_required`;
-- снять `status != 429` или ветку `captcha` в `accept_page`;
+- расширить ветку `captcha` в `accept_page` на все 4xx или снять её;
+- поменять статусы видов AWS местами или разрешить любой из 202/405;
+- квадратичная регулярка DataDome по всему телу;
 - вендор выше `cf-mitigated`.
 
 Спека `docs/specs/m32-awswaf-datadome.md`, чекер и фикстуры закоммичены в `main` до клона. Если в клоне они

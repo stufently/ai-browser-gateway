@@ -10,6 +10,7 @@
 """
 import importlib.util
 import json
+import subprocess
 import sys
 from pathlib import Path
 
@@ -125,6 +126,10 @@ def detector(probe):
               ("access_denied", ("status_403",)) if status == 403 else ("none", ()))
         check(f"тело aws captcha на {status}", d(status, None, body(AWS_CAPTCHA))[0],
               {200: "none", 404: "none", 403: "access_denied"}[status])
+    # Каждый вид AWS — только на своём статусе.
+    check("тело aws challenge на 405", d(405, headers(AWS_CAPTCHA), body(AWS_CHALLENGE)), ("none", ()))
+    check("тело aws captcha на 202", d(202, headers(AWS_CHALLENGE), body(AWS_CAPTCHA)),
+          ("none", ("body_captcha",)))
     goku_only = body(REAL) + '<script>window.gokuProps = {"key":"k"};</script>'
     sdk_only = body(REAL) + '<script>AwsWafIntegration.getToken().then(load);</script>'
     check("только gokuProps на 202", d(202, None, goku_only), ("none", ()))
@@ -193,6 +198,9 @@ def product():
         (429, C.suspected, F.challenge_suspected),
         (401, C.javascript_required, F.javascript_required),
         (405, C.none, F.content_mismatch),
+        (404, C.captcha, F.content_mismatch),
+        (401, C.captcha, F.content_mismatch),
+        (400, C.captcha, F.content_mismatch),
         (404, C.suspected, F.content_mismatch),
         (200, C.captcha, F.interactive_challenge),
         (202, C.none, F.none),
@@ -210,6 +218,8 @@ def product():
           ([("curl_cffi", F.interactive_challenge, Step.human)], Step.human))
     check("лестница: DataDome captcha 403 сразу человеку", ladder(page(403, C.captcha)),
           ([("curl_cffi", F.interactive_challenge, Step.human)], Step.human))
+    check("лестница: капча на 404 — прежний give_up", ladder(page(404, C.captcha)),
+          ([("curl_cffi", F.content_mismatch, Step.give_up)], Step.give_up))
     check("лестница: AWS challenge 202 в браузер", ladder(page(202, C.javascript_required)),
           ([("curl_cffi", F.javascript_required, Step.browser),
             ("patchright", F.none, Step.stop)], Step.stop))
@@ -218,9 +228,35 @@ def product():
             ("patchright", F.none, Step.stop)], Step.stop))
 
 
+PATHOLOGICAL = r"""
+import sys, time
+sys.path.insert(0, sys.argv[1])
+import importlib.util
+spec = importlib.util.spec_from_file_location("m32_redos", sys.argv[1] + "/bench/providers/docker/probe.py")
+probe = importlib.util.module_from_spec(spec); spec.loader.exec_module(probe)
+bodies = ("captcha-delivery.com " + "var dd={'x':'" * 100000,
+          "captcha-delivery.com " + "var dd={" * 200000,
+          "captcha-delivery.com var dd={" + "'rt' " * 200000)
+for body in bodies:
+    probe.detect_challenge(403, None, body)
+print("done")
+"""
+
+
+def pathological():
+    # Незакрытые `var dd={` подряд: квадратичная регулярка уходит в минуты,
+    # линейный разбор укладывается в доли секунды (эталон: < 0,1 с на тело).
+    try:
+        out = subprocess.run([sys.executable, "-c", PATHOLOGICAL, str(ROOT)], capture_output=True,
+                             text=True, timeout=10).stdout.strip()
+    except subprocess.TimeoutExpired:
+        out = "timeout"
+    check("патологические тела DataDome за 10 с", out, "done")
+
+
 def main():
     probe = load_probe()
-    for part in (lambda: detector(probe), lambda: provenance(probe), product):
+    for part in (lambda: detector(probe), lambda: provenance(probe), product, pathological):
         try:
             part()
         except Exception as exc:  # noqa: BLE001 - чекер обязан дойти до сводки
