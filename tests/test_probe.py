@@ -1139,6 +1139,98 @@ class ScraplingAdapterTests(unittest.TestCase):
                 self.assertEqual(page.content.call_count, content_reads)
                 self.assertEqual(deadline.remaining_s.call_count, len(remaining))
 
+    def test_scrapling_cf_gate_navigation_started_during_read_is_not_quiet(self):
+        clean = "<html><p>Real content</p></html>"
+        page = self._CfGatePage(clean)
+        reads = []
+
+        def read():
+            reads.append(len(page.waits))
+            if len(reads) == 2:
+                page.pending_request = page.start_navigation()
+            return clean
+
+        def finish(page):
+            page.emit_navigation("requestfinished", page.pending_request)
+
+        page.content.side_effect = read
+        page.after_wait = {2: finish}
+        adapter = self._start_cf_gate_adapter()
+        adapter.session.page = page
+        adapter.navigate(page.url)
+        self.assertEqual(adapter.session.solver_calls, [])
+        self.assertEqual(page.waits, [250] * 5)
+        self.assertEqual(page.content.call_count, 6)
+
+    def test_scrapling_cf_gate_deadline_boundaries(self):
+        cases = (
+            ("entry below 1 s", [0.9] * 60, [], 0, 1),
+            ("entry expired", [TimeoutError("budget exceeded")] * 60, [], 0, 1),
+            ("loop below 1 s", [1.2] + [0.9] * 60, [], 1, 2),
+            ("loop exactly 1 s", [1.2] + [1.0] * 60, [], 1, 2),
+        )
+        for label, remaining, waits, content_reads, calls in cases:
+            with self.subTest(label=label):
+                adapter = self._start_cf_gate_adapter()
+                page = self._CfGatePage("<html><p>Real content</p></html>")
+                deadline = types.SimpleNamespace(end=1, remaining_s=Mock(side_effect=remaining))
+                with patch.object(self.probe, "_DEADLINE", deadline):
+                    adapter.session._cloudflare_solver(page)
+                self.assertEqual(adapter.session.solver_calls, [])
+                self.assertEqual(page.waits, waits)
+                self.assertEqual(page.content.call_count, content_reads)
+                self.assertEqual(deadline.remaining_s.call_count, calls)
+
+    def test_scrapling_cf_gate_first_read_waits_for_pending_navigation(self):
+        marked = "<html><p>Real content __cf_chl</p></html>"
+        page = self._CfGatePage(marked)
+
+        class StartBeforeSolver:
+            def __iter__(self):
+                page.pending_request = page.start_navigation()
+                return iter(())
+
+        def finish(page):
+            page.emit_navigation("requestfinished", page.pending_request)
+
+        page.documents = StartBeforeSolver()
+        page.after_wait = {2: finish}
+        adapter = self._start_cf_gate_adapter()
+        adapter.session.page = page
+        adapter.navigate(page.url)
+        self.assertEqual(adapter.session.solver_calls, [(page, 0)])
+        self.assertEqual(page.waits, [250, 250])
+        self.assertEqual(page.content.call_count, 1)
+
+    def test_scrapling_cf_gate_forgets_navigation_after_fetch(self):
+        adapter = self._start_cf_gate_adapter()
+        hanging = self._CfGatePage(
+            "<html><p>Real content</p></html>",
+            after_wait={1: self._CfGatePage.start_navigation},
+        )
+        adapter.session.page = hanging
+        adapter.navigate(hanging.url)
+        self.assertEqual(adapter.session.solver_calls, [])
+        marked = self._CfGatePage("<html><p>Real content __cf_chl</p></html>")
+        adapter.session._cloudflare_solver(marked)
+        self.assertEqual(adapter.session.solver_calls, [(marked, 0)])
+        self.assertEqual(marked.waits, [])
+
+    def test_scrapling_cf_gate_ignores_child_frame_requests(self):
+        clean = "<html><p>Real content</p></html>"
+        child = object()
+
+        def child_navigation(page):
+            page.emit_navigation("request", page.Request(child))
+
+        adapter = self._start_cf_gate_adapter()
+        page = self._CfGatePage(clean, after_wait={1: child_navigation})
+        adapter.session.page = page
+        adapter.navigate(page.url)
+        self.assertEqual(adapter.session.solver_calls, [])
+        self.assertEqual(page.waits, [250] * 4)
+        self.assertEqual(page.content.call_count, 5)
+
     def test_scrapling_requests_cloudflare_solver(self):
         captured = {}
 
