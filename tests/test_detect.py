@@ -1462,6 +1462,50 @@ class M32VendorDetectorTests(unittest.TestCase):
         self.assertEqual(self.detect(403, None, second),
                          ("access_denied", ("body_captcha", "status_403")))
 
+    def test_vendor_header_names_match_exactly(self):
+        for headers in ({"x-amzn-waf-action-extra": "challenge"},
+                        {"x-amzn-waf-actions": "challenge"}):
+            with self.subTest(headers=headers):
+                self.assertEqual(self.detect(202, headers, fixture(AWS_CHALLENGE)),
+                                 ("javascript_required", ("body_awswaf_challenge",)))
+        for headers in ({"x-datadome-extra": "protected"}, {"server-timing": "datadome"},
+                        {"x-datadome-cid": "protected", "x-server": "DataDome"}):
+            with self.subTest(headers=headers):
+                self.assertEqual(self.detect(403, headers, fixture(DD_DEVICE)),
+                                 ("suspected", ("body_captcha", "body_datadome_device_check")))
+
+    def test_confirmed_captcha_widget_outranks_datadome(self):
+        mixed = fixture("cf_jsd_turnstile_widget_200.html") + fixture(DD_DEVICE)
+        self.assertEqual(self.detect(403, vendor_headers(DD_DEVICE), mixed),
+                         ("captcha", ("body_captcha", "body_captcha_interactive")))
+
+    def test_decisive_cf_body_outranks_datadome(self):
+        cf_names = ("body_cf_challenges_host", "body_cf_chl_opt", "body_cf_chl",
+                    "body_cf_challenge_platform", "body_just_a_moment",
+                    "body_noindex_nofollow", "body_captcha")
+        for name in (DD_CAPTCHA, DD_DEVICE):
+            with self.subTest(fixture=name):
+                mixed = fixture("cf_managed_interstitial_403.html") + fixture(name)
+                self.assertEqual(self.detect(403, vendor_headers(name), mixed),
+                                 ("suspected", cf_names))
+
+    def test_datadome_rt_read_only_within_512_chars_of_the_opening(self):
+        body = fixture(DD_CAPTCHA)
+        self.assertIn("var dd={'rt':'c',", body)
+
+        def padded(n):
+            # `'rt':'c'` starts n + 7 chars after `{`, with no `}` before it.
+            return body.replace("var dd={'rt':'c',", "var dd={'p':'" + "x" * n + "','rt':'c',")
+
+        # Ends exactly at char 512 of the window: still read.
+        self.assertEqual(self.detect(403, None, padded(497)),
+                         ("captcha", ("body_captcha", "body_datadome_captcha")))
+        # One char later it crosses the window edge; far later it is out of reach.
+        for n in (498, 2000):
+            with self.subTest(pad=n):
+                self.assertEqual(self.detect(403, None, padded(n)),
+                                 ("access_denied", ("body_captcha", "status_403")))
+
     def test_pathological_datadome_body_is_linear(self):
         result = subprocess.run([sys.executable, "-c", _PATHOLOGICAL_DD, str(PROBE_PATH)],
                                 capture_output=True, text=True, timeout=60)
