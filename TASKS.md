@@ -4,8 +4,8 @@
 `CHANGELOG.md`, сюда не дублируются. Записи старше ~30–60 дней уезжают в
 `docs/worklog-archive/YYYY-MM.md`.
 
-- [ ] **Обновление обхода по свежему ресерчу (поручение владельца 01.12.2026,
-  IN_PROGRESS).** План: M30 — patchright 1.64.4 / playwright 1.64.x /
+- [x] **Обновление обхода по свежему ресерчу (поручение владельца 01.12.2026,
+  COMPLETED 02.12.2026).** План: M30 — patchright 1.64.4 / playwright 1.64.x /
   scrapling 0.5.2 (детект MediaRouter в 1.62.3, улучшения CF в 0.5) и пины
   транзитивных зависимостей и базовых образов провайдеров; M31 — согласованные
   `Sec-Ch-Ua*` с UA браузера при повторе сессии в curl_cffi; M32 — детект
@@ -20,7 +20,11 @@
   `compose.env.pre-0.1.10` и `*-pre-0.1.10`, релиз `cc1adbc8bc9c`):
   `/health`, `--check-deploy`, `--check-bizprofile`, живые запросы
   (example.com, imdb, scrapingcourse) и `verify_release` обоих релизов
-  зелёные. Открыто: замер pydoll 3 / zendriver на DataDome/Kasada.
+  зелёные. M32 Codex выполнять отказался — сделана Opus-субагентом по той
+  же спеке. Замер pydoll 3.0.1 / zendriver 0.18.0
+  (`docs/research/2026-12-pydoll-zendriver.md`): 0 проходов на DataDome и
+  Kasada, блок по репутации IP — ступень не добавляем, следующий шаг (по
+  желанию) — тот же набор через резидентный прокси.
 
 - [x] **M29: пароль прокси вне окружения браузера (COMPLETED 26.11.2026).**
   Влито в `main` (CHANGELOG). Приёмка: 7/7, Codex — три прохода (две
