@@ -223,11 +223,17 @@ shutdown removes running providers while draining and finishes sooner.
 
 ## M12b deployed service
 
-Since 2026-11-26 stand-host runs release `cc1adbc8bc9c8623b68a6c47df656de388360096`
+Since 2026-12-02 stand-host runs release `75737eab452dd0dd9880db5a547d851d4d238154`
+(image `abg-runtime:75737eab452d`, CHANGELOG 0.1.10: M30 dependency refresh,
+M31 client hints, M32 AWS WAF and DataDome detection; configuration before it
+is kept as `compose.env.pre-0.1.10`, and the provider images it replaced are
+tagged `*-pre-0.1.10`). The rollback is release
+`cc1adbc8bc9c8623b68a6c47df656de388360096`
 (image `abg-runtime:cc1adbc8bc9c`, M29 proxy password out of the browser
-environment; configuration before it is kept as `compose.env.pre-0.1.9`, and
-the provider images it replaced are tagged `*-pre-0.1.9`). The rollback is
-release `0c3df98ec9339001ce6ef41e036646b37e919cf2`
+environment, deployed 2026-11-26; configuration before it is kept as
+`compose.env.pre-0.1.9`, and the provider images it replaced are tagged
+`*-pre-0.1.9`). Before that it ran release
+`0c3df98ec9339001ce6ef41e036646b37e919cf2`
 (image `abg-runtime:0c3df98ec933`, M27 proxy relay and M28 provider image
 health, deployed 2026-11-24; configuration before it is kept as
 `compose.env.pre-0.1.8`, and the provider images it replaced are tagged
@@ -262,7 +268,7 @@ Start or stop the service using its explicit configuration:
 
 ```bash
 service_root=/home/user/services/ai-browser-gateway
-release_sha=cc1adbc8bc9c8623b68a6c47df656de388360096
+release_sha=75737eab452dd0dd9880db5a547d851d4d238154
 env -u ABG_RELEASE -u ABG_RUNTIME_IMAGE docker compose --env-file "$service_root/compose.env" \
   -f "$service_root/releases/$release_sha/deploy/compose.yaml" \
   -p ai-browser-gateway up -d
@@ -384,6 +390,13 @@ from it; `abg-patchright:m2` carries the M29 `probe.py`) passed `/health`
 profiles answered, so this is the same proxy outage, not the release. Live
 calls: steamdb, scrapingcourse and gitlab sign-in opened through patchright
 in 9.0–10.0 s after a `curl_cffi` 403, lowendtalk on `curl_cffi` in 1.1 s.
+
+The 2026-12-02 deployment (release `75737eab452d`, provider images rebuilt
+from it: patchright 1.64.4, scrapling 0.5.2 with playwright 1.64.1) passed
+`/health` (`200`), `--check-deploy` and `--check-bizprofile` (both pages on
+`curl_cffi`). Live calls: example.com in 1.2 s, the imdb title page returned
+the real page in 6.2 s, scrapingcourse passed the Cloudflare challenge in
+10.4 s. `verify_release` passed for the new release and for the rollback.
 
 Proxy profiles are generated once into `secrets/proxies.toml` from a file with
 `PROXY_LOGIN` and `PROXY_PASSWORD`; the proxy domain is an argument, hosts are

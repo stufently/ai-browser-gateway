@@ -14,6 +14,13 @@
   01.12: спеки `docs/specs/m30-deps-refresh.md` и `m31-client-hints.md` со
   стендами `docs/specs/checks/m30_*`, `m31_*` (plan-ревью Codex и agy учтено);
   M30 отдана исполнителю `cx`, M31 — после приёмки M30.
+  02.12: M30–M32 влиты, выпуск `0.1.10` (`sha256:c1f77273…`) опубликован,
+  пины abg-fetch (onyx, deploy и deploy2) и check-sites переведены. Сервис
+  на `75737eab452d` (провайдерные образы пересобраны, откат —
+  `compose.env.pre-0.1.10` и `*-pre-0.1.10`, релиз `cc1adbc8bc9c`):
+  `/health`, `--check-deploy`, `--check-bizprofile`, живые запросы
+  (example.com, imdb, scrapingcourse) и `verify_release` обоих релизов
+  зелёные. Открыто: замер pydoll 3 / zendriver на DataDome/Kasada.
 
 - [x] **M29: пароль прокси вне окружения браузера (COMPLETED 26.11.2026).**
   Влито в `main` (CHANGELOG). Приёмка: 7/7, Codex — три прохода (две
