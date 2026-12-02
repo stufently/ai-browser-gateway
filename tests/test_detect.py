@@ -1506,6 +1506,67 @@ class M32VendorDetectorTests(unittest.TestCase):
                 self.assertEqual(self.detect(403, None, padded(n)),
                                  ("access_denied", ("body_captcha", "status_403")))
 
+    def test_aws_captcha_needs_the_render_call_not_just_the_name(self):
+        body = fixture(AWS_CHALLENGE) + "<script>CaptchaScript.init()</script>"
+        self.assertEqual(self.detect(202, None, body),
+                         ("javascript_required", ("body_awswaf_challenge",)))
+
+    def test_datadome_host_is_case_insensitive(self):
+        body = fixture(DD_CAPTCHA).replace("captcha-delivery.com", "Captcha-Delivery.COM")
+        self.assertNotIn("captcha-delivery.com", body)
+        self.assertEqual(self.detect(403, None, body),
+                         ("captcha", ("body_captcha", "body_datadome_captcha")))
+
+    def test_datadome_opening_whitespace_bounds(self):
+        body = fixture(DD_CAPTCHA)
+        opening = "var dd={"
+        self.assertEqual(body.count(opening), 1)
+        captcha = ("captcha", ("body_captcha", "body_datadome_captcha"))
+        denied = ("access_denied", ("body_captcha", "status_403"))
+        cases = (
+            ("vardd={", denied),  # `var` needs a separator
+            ("var\n\tdd={", captcha),  # tab and newline count
+            ("var\r dd={", captcha),
+            ("var" + " " * 16 + "dd={", captcha),
+            ("var" + " " * 17 + "dd={", denied),
+            ("var dd" + " " * 16 + "=" + " " * 16 + "{", captcha),
+            ("var dd" + " " * 17 + "={", denied),
+            ("var dd=" + " " * 17 + "{", denied),
+            ("var dd\t=\n{", captcha),
+        )
+        for opening_variant, expected in cases:
+            with self.subTest(opening=opening_variant):
+                self.assertEqual(self.detect(403, None, body.replace(opening, opening_variant)),
+                                 expected)
+
+    def test_datadome_rt_value_is_one_letter_with_bounded_spacing(self):
+        body = fixture(DD_CAPTCHA)
+        rt = "'rt':'c'"
+        self.assertEqual(body.count(rt), 1)
+        captcha = ("captcha", ("body_captcha", "body_datadome_captcha"))
+        denied = ("access_denied", ("body_captcha", "status_403"))
+        cases = (
+            ("'rt':'ca'", denied),
+            ("'rt'" + " " * 16 + ":" + " " * 16 + "'c'", captcha),
+            ("'rt'" + " " * 17 + ":'c'", denied),
+            ("'rt':" + " " * 17 + "'c'", denied),
+        )
+        for variant, expected in cases:
+            with self.subTest(rt=variant):
+                self.assertEqual(self.detect(403, None, body.replace(rt, variant)), expected)
+
+    def test_datadome_outranks_qrator_loader(self):
+        body = fixture("qrator_loader_401.html") + fixture(DD_CAPTCHA)
+        self.assertEqual(self.detect(403, None, body),
+                         ("captcha", ("body_captcha", "body_datadome_captcha")))
+
+    def test_vendor_verdict_keeps_cf_body_names(self):
+        body = (fixture(DD_CAPTCHA)
+                + "<script src='/cdn-cgi/challenge-platform/h/b/orchestrate/x.js'></script>")
+        self.assertEqual(self.detect(403, None, body),
+                         ("captcha", ("body_cf_challenge_platform", "body_captcha",
+                                      "body_datadome_captcha")))
+
     def test_pathological_datadome_body_is_linear(self):
         result = subprocess.run([sys.executable, "-c", _PATHOLOGICAL_DD, str(PROBE_PATH)],
                                 capture_output=True, text=True, timeout=60)
