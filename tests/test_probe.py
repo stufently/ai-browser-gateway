@@ -3048,5 +3048,121 @@ class TurnstileClickTests(unittest.TestCase):
         self.assertEqual((result["status"], result["challenge"]), (403, "suspected"))
 
 
+
+M32_FIXTURES = ROOT / "tests" / "fixtures"
+
+
+def m32_reply(name):
+    """Body of a measured WAF fixture and its measured status and headers."""
+    meta = json.loads((M32_FIXTURES / "waf_vendor_headers.json").read_text(encoding="utf-8"))
+    body = (M32_FIXTURES / name).read_text(encoding="utf-8")
+    return meta[name]["status"], dict(meta[name]["headers"]), body
+
+
+class M32VendorReloadTests(unittest.TestCase):
+    """Patchright waits for the AWS WAF challenge reload, never on a DataDome 403."""
+
+    ARTICLE = "<html><body><article>real text</article></body></html>"
+
+    @classmethod
+    def setUpClass(cls):
+        cls.probe = load_probe()
+
+    def make_page(self, name, reload_after=None):
+        status, headers, body = m32_reply(name)
+        article = self.ARTICLE
+
+        class Request:
+            resource_type = "document"
+
+        class Response:
+            def __init__(self, status, headers):
+                self.status = status
+                self.headers = headers
+                self.frame = page.main_frame
+                self.request = Request()
+
+        class Frame:
+            def content(self):
+                return page.body
+
+        class Page:
+            def __init__(self):
+                self.main_frame = Frame()
+                self.frames = [self.main_frame]
+                self.listeners = []
+                self.body = body
+                self.url = "https://waf.invalid/title/1"
+                self.waited = 0
+                self.reloaded = False
+
+            def on(self, event, handler):
+                self.listeners.append((event, handler))
+
+            def remove_listener(self, event, handler):
+                self.listeners.remove((event, handler))
+
+            def emit(self, response):
+                for event, handler in list(self.listeners):
+                    if event == "response":
+                        handler(response)
+
+            def goto(self, url, **kwargs):
+                first = Response(status, headers)
+                self.emit(first)
+                return first
+
+            def wait_for_timeout(self, milliseconds):
+                self.waited += milliseconds
+                if reload_after is not None and self.waited == reload_after:
+                    # AwsWafIntegration.getToken() resolves and reloads the page.
+                    self.reloaded = True
+                    self.emit(Response(200, {"content-type": "text/html"}))
+                    self.body = article
+
+            def evaluate(self, script):
+                assert script == "document.readyState"
+                return "complete" if self.reloaded else "loading"
+
+            def title(self):
+                return ""
+
+        page = Page()
+        return page
+
+    def navigate(self, page):
+        adapter = self.probe.PatchrightAdapter()
+        adapter.page = page
+        with patch.object(self.probe, "JS_CHALLENGE_WAIT_MS", 400), \
+                patch.object(self.probe.time, "monotonic",
+                             side_effect=lambda: page.waited / 1000):
+            return adapter.navigate("https://waf.invalid/title/1")
+
+    def test_aws_challenge_202_waits_for_the_reload(self):
+        page = self.make_page("awswaf_challenge_202.html", reload_after=300)
+        result = self.navigate(page)
+        self.assertEqual((result["status"], page.waited), (200, 300))
+        self.assertIn("real text", result["body"])
+        self.assertNotIn("gokuProps", result["body"])
+        self.assertNotIn("err", result)
+        self.assertEqual(page.listeners, [])
+
+    def test_aws_challenge_202_without_reload_is_javascript_required(self):
+        page = self.make_page("awswaf_challenge_202.html")
+        result = self.navigate(page)
+        self.assertEqual((result["status"], result["err"]), (202, "javascript_required"))
+        self.assertEqual(page.waited, 400)
+        self.assertIn("gokuProps", result["body"])
+        self.assertEqual(page.listeners, [])
+
+    def test_datadome_device_check_403_is_not_held(self):
+        # Guard: a device check is not a JS reload, so there is no 15 s wait.
+        page = self.make_page("datadome_device_check_403.html", reload_after=300)
+        result = self.navigate(page)
+        self.assertEqual((result["status"], page.waited), (403, 0))
+        self.assertNotIn("err", result)
+        self.assertIn("captcha-delivery.com", result["body"])
+
+
 if __name__ == "__main__":
     unittest.main()

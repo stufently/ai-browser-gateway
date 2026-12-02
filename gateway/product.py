@@ -64,6 +64,9 @@ def accept_page(result: FetchResult, expected_text=None) -> tuple[bool, F]:
     status = result.status
     if type(status) is not int:
         return False, F.provider_error
+    if status in (403, 405) and result.challenge == C.captcha:
+        # AWS WAF (405) and DataDome (403) captcha pages need a person.
+        return False, F.interactive_challenge
     if status == 403:
         # Akamai's edge denial names the likely cause; it routes like any 403,
         # since Akamai can also deny on headers or cookies a browser would fix.

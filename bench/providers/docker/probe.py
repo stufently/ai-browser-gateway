@@ -427,6 +427,13 @@ RULE_PROVENANCE = {
     "body_qrator_loader": "fixture:qrator_loader_401.html",
     "body_perimeterx_block": "fixture:perimeterx_block_429.html",
     "body_akamai_denied": "fixture:akamai_access_denied_403.html",
+    "header_awswaf_challenge": "fixture:awswaf_challenge_202.html",
+    "header_awswaf_captcha": "fixture:awswaf_captcha_405.html",
+    "body_awswaf_challenge": "fixture:awswaf_challenge_202.html",
+    "body_awswaf_captcha": "fixture:awswaf_captcha_405.html",
+    "header_datadome": "fixture:datadome_device_check_403.html",
+    "body_datadome_device_check": "fixture:datadome_device_check_403.html",
+    "body_datadome_captcha": "fixture:datadome_captcha_403.html",
     "status_403": "protocol:HTTP 403",
     "status_429": "protocol:HTTP 429",
 }
@@ -604,6 +611,57 @@ def _needle_not_followed(text: str, needle: str, suffix: str) -> bool:
         start = after
 
 
+# AWS WAF serves its challenge only as 202 and its CAPTCHA only as 405
+# (5 of 5 measured, 2026-12-01; AWS WAF docs "CAPTCHA and Challenge actions").
+_AWSWAF_STATUS = {"challenge": 202, "captcha": 405}
+# DataDome: `rt` is read only from the first `var dd={` and a bounded window
+# after it. A `[^}]*?` search across the body is quadratic on repeated
+# unclosed openings (1.3 MB took over 120 s); this stays linear.
+_DD_OPEN = re.compile(r"var[ \t\r\n]{1,16}dd[ \t\r\n]{0,16}=[ \t\r\n]{0,16}\{")
+_DD_RT = re.compile(r"['\"]rt['\"][ \t\r\n]{0,16}:[ \t\r\n]{0,16}['\"]([a-z])['\"]")
+_DD_WINDOW = 512
+_DD_RULES = {"i": "body_datadome_device_check", "c": "body_datadome_captcha"}
+
+
+def _vendor_rules(status, folded, text) -> tuple[str | None, list[str]]:
+    """AWS WAF and DataDome stubs: the body decides, headers only confirm it.
+
+    Headers never decide alone: scrapling may hand over the first response's
+    headers, and DataDome cookies also come with real pages.
+    """
+    def header(name: str) -> str | None:
+        if folded is None or name not in folded:
+            return None
+        return _header_value(folded[name]).strip().lower()
+
+    names: list[str] = []
+    if "gokuProps" in text and "AwsWafIntegration" in text:
+        kind = "captcha" if "CaptchaScript.renderCaptcha" in text else "challenge"
+        if status == _AWSWAF_STATUS[kind]:
+            if header("x-amzn-waf-action") == kind:
+                names.append("header_awswaf_" + kind)
+            names.append("body_awswaf_" + kind)
+    if status == 403 and "captcha-delivery.com" in text.lower():
+        rt = ""
+        opening = _DD_OPEN.search(text)
+        if opening is not None:
+            window = text[opening.end():opening.end() + _DD_WINDOW].partition("}")[0]
+            match = _DD_RT.search(window)
+            rt = match.group(1) if match else ""
+        rule = _DD_RULES.get(rt)
+        if rule is not None:
+            if header("x-datadome") == "protected" or header("server") == "datadome":
+                names.append("header_datadome")
+            names.append(rule)
+    if "body_awswaf_captcha" in names or "body_datadome_captcha" in names:
+        return "captcha", names
+    if "body_awswaf_challenge" in names:
+        return "javascript_required", names
+    if "body_datadome_device_check" in names:
+        return "suspected", names
+    return None, names
+
+
 def detect_challenge(status, headers, body) -> tuple[str, tuple[str, ...]]:
     """Return (challenge type, names of rules that fired). Pure: no I/O."""
     text = body if isinstance(body, str) else body.decode("utf-8", "replace")
@@ -612,6 +670,7 @@ def detect_challenge(status, headers, body) -> tuple[str, tuple[str, ...]]:
 
     header_names: list[str] = []
     header_verdict: str | None = None
+    folded = None
     if headers is not None:
         folded = {str(key).lower(): value for key, value in headers.items()}
         if "cf-mitigated" in folded:
@@ -712,6 +771,9 @@ def detect_challenge(status, headers, body) -> tuple[str, tuple[str, ...]]:
         return "suspected", tuple(body_names + captcha_names)
     if "body_captcha_interactive" in captcha_names and captcha_confirmed:
         return "captcha", tuple(body_names + captcha_names)
+    vendor_verdict, vendor_names = _vendor_rules(status, folded, text)
+    if vendor_verdict is not None:
+        return vendor_verdict, tuple(body_names + captcha_names + vendor_names)
     if _has_qrator_loader(text):
         return "javascript_required", tuple(body_names + captcha_names + ["body_qrator_loader"])
     title = _decisive_title(text).lower()

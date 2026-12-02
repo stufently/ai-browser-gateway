@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import importlib.util
+import json
+import subprocess
 import sys
 import time
 import unittest
@@ -1181,6 +1183,9 @@ class RuleProvenanceTests(unittest.TestCase):
         named |= {"header_cf_mitigated", "body_captcha", "status_403", "status_429"}
         named |= {"body_captcha_interactive", "body_qrator_loader"}
         named |= {"body_perimeterx_block", "body_akamai_denied"}
+        named |= {"header_awswaf_challenge", "header_awswaf_captcha", "body_awswaf_challenge",
+                  "body_awswaf_captcha", "header_datadome", "body_datadome_device_check",
+                  "body_datadome_captcha"}
         self.assertEqual(set(self.probe.RULE_PROVENANCE), named)
 
     def test_measured_rules_name_a_fixture_that_exists(self):
@@ -1264,6 +1269,204 @@ class M24InterstitialVerdictTests(unittest.TestCase):
                     self.assertEqual(
                         self.probe.detect_challenge(status, {}, fixture(name)),
                         ("suspected", self.MARKERS))
+
+
+
+def vendor_headers(name: str) -> dict:
+    meta = json.loads(fixture("waf_vendor_headers.json"))
+    return dict(meta[name]["headers"])
+
+
+AWS_CHALLENGE = "awswaf_challenge_202.html"
+AWS_CAPTCHA = "awswaf_captcha_405.html"
+AWS_SDK_PAGE = "awswaf_sdk_page_200.html"
+DD_DEVICE = "datadome_device_check_403.html"
+DD_CAPTCHA = "datadome_captcha_403.html"
+DD_DEVICE_CF = "datadome_device_check_cf_jsd_403.html"
+REAL = "real_page_head.html"
+
+# A DataDome body of >= 1 MB with repeated unclosed `var dd={`: a `[^}]*?`
+# search over the whole body is quadratic on it, the bounded window is not.
+_PATHOLOGICAL_DD = r"""
+import importlib.util, sys, time
+spec = importlib.util.spec_from_file_location("m32_dd_redos", sys.argv[1])
+probe = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(probe)
+bodies = ("captcha-delivery.com " + "var dd={'x':'" * 100000,
+          "captcha-delivery.com " + "var dd={" * 200000,
+          "captcha-delivery.com " + "var dd={'x':'" * 100000 + "}")
+start = time.perf_counter()
+for body in bodies:
+    probe.detect_challenge(403, None, body)
+print(f"{time.perf_counter() - start:.3f}")
+"""
+
+
+class M32VendorDetectorTests(unittest.TestCase):
+    """AWS WAF and DataDome stubs: the body decides, headers only confirm it."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.probe = load_probe()
+
+    def detect(self, status, headers, body):
+        return self.probe.detect_challenge(status, headers, body)
+
+    def test_fixtures_exact_verdicts_with_and_without_headers(self):
+        cases = (
+            (AWS_CHALLENGE, 202, ("javascript_required", ("header_awswaf_challenge", "body_awswaf_challenge")),
+             ("javascript_required", ("body_awswaf_challenge",))),
+            (AWS_CAPTCHA, 405, ("captcha", ("body_captcha", "header_awswaf_captcha", "body_awswaf_captcha")),
+             ("captcha", ("body_captcha", "body_awswaf_captcha"))),
+            (AWS_SDK_PAGE, 200, ("none", ("body_captcha",)), ("none", ("body_captcha",))),
+            (DD_DEVICE, 403, ("suspected", ("body_captcha", "header_datadome", "body_datadome_device_check")),
+             ("suspected", ("body_captcha", "body_datadome_device_check"))),
+            (DD_CAPTCHA, 403, ("captcha", ("body_captcha", "header_datadome", "body_datadome_captcha")),
+             ("captcha", ("body_captcha", "body_datadome_captcha"))),
+            (DD_DEVICE_CF, 403, ("suspected", ("body_captcha", "header_datadome", "body_datadome_device_check")),
+             ("suspected", ("body_captcha", "body_datadome_device_check"))),
+        )
+        for name, status, with_headers, without in cases:
+            # The status is the one measured with the fixture, not a guess.
+            self.assertEqual(json.loads(fixture("waf_vendor_headers.json"))[name]["status"], status)
+            with self.subTest(fixture=name, headers=True):
+                self.assertEqual(self.detect(status, vendor_headers(name), fixture(name)), with_headers)
+            for empty in (None, {}):
+                with self.subTest(fixture=name, headers=empty):
+                    self.assertEqual(self.detect(status, empty, fixture(name)), without)
+
+    def test_aws_challenge_bytes_body(self):
+        self.assertEqual(self.detect(202, None, fixture(AWS_CHALLENGE).encode()),
+                         ("javascript_required", ("body_awswaf_challenge",)))
+
+    def test_aws_header_name_folded_and_value_stripped(self):
+        self.assertEqual(self.detect(202, {"X-Amzn-Waf-Action": " Challenge "}, fixture(AWS_CHALLENGE)),
+                         ("javascript_required", ("header_awswaf_challenge", "body_awswaf_challenge")))
+        self.assertEqual(self.detect(405, {"x-amzn-waf-action": ["CAPTCHA"]}, fixture(AWS_CAPTCHA)),
+                         ("captcha", ("body_captcha", "header_awswaf_captcha", "body_awswaf_captcha")))
+
+    def test_datadome_server_header_alone_confirms(self):
+        self.assertEqual(self.detect(403, {"Server": " DataDome "}, fixture(DD_DEVICE)),
+                         ("suspected", ("body_captcha", "header_datadome", "body_datadome_device_check")))
+        self.assertEqual(self.detect(403, {"x-datadome": "PROTECTED"}, fixture(DD_CAPTCHA)),
+                         ("captcha", ("body_captcha", "header_datadome", "body_datadome_captcha")))
+
+    def test_aws_header_name_only_in_expose_headers_is_not_named(self):
+        expose = {"access-control-expose-headers": "x-amzn-waf-action"}
+        # The name sits in a value: a real page stays a page.
+        self.assertEqual(self.detect(202, expose, fixture(REAL)), ("none", ()))
+        # With the stub body the body still decides, but no header rule is named.
+        self.assertEqual(self.detect(202, expose, fixture(AWS_CHALLENGE)),
+                         ("javascript_required", ("body_awswaf_challenge",)))
+        self.assertEqual(self.detect(405, dict(expose, **{"x-amz-waf": "captcha"}), fixture(AWS_CAPTCHA)),
+                         ("captcha", ("body_captcha", "body_awswaf_captcha")))
+
+    def test_aws_header_of_the_other_kind_is_not_named(self):
+        self.assertEqual(self.detect(202, {"x-amzn-waf-action": "captcha"}, fixture(AWS_CHALLENGE)),
+                         ("javascript_required", ("body_awswaf_challenge",)))
+        self.assertEqual(self.detect(405, {"x-amzn-waf-action": "challenge"}, fixture(AWS_CAPTCHA)),
+                         ("captcha", ("body_captcha", "body_awswaf_captcha")))
+
+    def test_aws_header_never_decides_without_the_body(self):
+        self.assertEqual(self.detect(202, {"x-amzn-waf-action": "challenge"}, ""), ("none", ()))
+        self.assertEqual(self.detect(405, {"x-amzn-waf-action": "captcha"}, ""), ("none", ()))
+        for status, value in ((200, "challenge"), (200, "captcha"), (405, "challenge"),
+                              (202, "captcha"), (202, "challenge"), (405, "captcha")):
+            with self.subTest(status=status, value=value):
+                self.assertEqual(self.detect(status, {"x-amzn-waf-action": value}, fixture(REAL)),
+                                 ("none", ()))
+
+    def test_api_202_without_header_or_markers(self):
+        self.assertEqual(self.detect(202, {"content-type": "application/json"},
+                                     '{"status":"accepted","id":"42"}'), ("none", ()))
+
+    def test_one_aws_body_marker_without_the_other(self):
+        body = fixture(AWS_CHALLENGE)
+        goku_only = body.replace("AwsWafIntegration", "AwsWafSdk")
+        integration_only = body.replace("gokuProps", "pageProps")
+        headers = vendor_headers(AWS_CHALLENGE)
+        self.assertNotEqual(goku_only, body)
+        self.assertNotEqual(integration_only, body)
+        # Both together decide; either alone decides nothing, header or not.
+        self.assertEqual(self.detect(202, headers, body)[0], "javascript_required")
+        self.assertEqual(self.detect(202, headers, goku_only), ("none", ()))
+        self.assertEqual(self.detect(202, headers, integration_only), ("none", ()))
+        captcha = fixture(AWS_CAPTCHA)
+        self.assertEqual(self.detect(405, vendor_headers(AWS_CAPTCHA),
+                                     captcha.replace("gokuProps", "pageProps")),
+                         ("none", ("body_captcha",)))
+
+    def test_aws_body_off_its_status_is_ordinary(self):
+        for status, expected in ((200, ("none", ())), (404, ("none", ())),
+                                 (403, ("access_denied", ("status_403",)))):
+            with self.subTest(body="challenge", status=status):
+                self.assertEqual(self.detect(status, None, fixture(AWS_CHALLENGE)), expected)
+        for status, expected in ((200, ("none", ("body_captcha",))), (404, ("none", ("body_captcha",))),
+                                 (403, ("access_denied", ("body_captcha", "status_403")))):
+            with self.subTest(body="captcha", status=status):
+                self.assertEqual(self.detect(status, None, fixture(AWS_CAPTCHA)), expected)
+
+    def test_each_aws_kind_only_on_its_own_status(self):
+        self.assertEqual(self.detect(405, vendor_headers(AWS_CAPTCHA), fixture(AWS_CHALLENGE)),
+                         ("none", ()))
+        self.assertEqual(self.detect(202, vendor_headers(AWS_CHALLENGE), fixture(AWS_CAPTCHA)),
+                         ("none", ("body_captcha",)))
+
+    def test_cf_mitigated_still_outranks_aws(self):
+        self.assertEqual(self.detect(202, {"cf-mitigated": "challenge"}, fixture(AWS_CHALLENGE)),
+                         ("suspected", ("header_cf_mitigated",)))
+
+    def test_datadome_body_off_403_is_not_datadome(self):
+        self.assertEqual(self.detect(200, vendor_headers(DD_DEVICE), fixture(DD_DEVICE)),
+                         ("none", ("body_captcha",)))
+        self.assertEqual(self.detect(429, vendor_headers(DD_CAPTCHA), fixture(DD_CAPTCHA)),
+                         ("rate_limited", ("body_captcha", "status_429")))
+
+    def test_datadome_headers_and_cookie_never_decide(self):
+        self.assertEqual(self.detect(403, vendor_headers(DD_DEVICE), fixture(REAL)),
+                         ("access_denied", ("status_403",)))
+        self.assertEqual(self.detect(200, vendor_headers("datadome_200_control"), fixture(REAL)),
+                         ("none", ()))
+
+    def test_datadome_unknown_rt_names_nothing(self):
+        body = fixture(DD_DEVICE).replace("'rt':'i'", "'rt':'b'")
+        self.assertIn("'rt':'b'", body)
+        self.assertEqual(self.detect(403, vendor_headers(DD_DEVICE), body),
+                         ("access_denied", ("body_captcha", "status_403")))
+
+    def test_datadome_needs_both_object_and_host(self):
+        no_host = fixture(DD_CAPTCHA).replace("captcha-delivery.com", "cdn.example")
+        self.assertIn("var dd=", no_host)
+        self.assertEqual(self.detect(403, vendor_headers(DD_CAPTCHA), no_host),
+                         ("access_denied", ("status_403",)))
+        no_object = fixture(DD_CAPTCHA).replace("var dd=", "var xx=")
+        self.assertIn("captcha-delivery.com", no_object)
+        self.assertEqual(self.detect(403, vendor_headers(DD_CAPTCHA), no_object),
+                         ("access_denied", ("body_captcha", "status_403")))
+
+    def test_datadome_spacing_and_double_quotes(self):
+        spaced = fixture(DD_CAPTCHA).replace("var dd={'rt':'c'", 'var  dd = { "rt" : "c"')
+        self.assertNotEqual(spaced, fixture(DD_CAPTCHA))
+        self.assertEqual(self.detect(403, None, spaced),
+                         ("captcha", ("body_captcha", "body_datadome_captcha")))
+
+    def test_datadome_rt_only_inside_the_first_object(self):
+        body = fixture(DD_CAPTCHA)
+        # `rt` after the first object's closing brace is not the object's own.
+        moved = body.replace("var dd={'rt':'c',", "var dd={'x':'y'};var ee={'rt':'c',")
+        self.assertNotEqual(moved, body)
+        self.assertEqual(self.detect(403, None, moved),
+                         ("access_denied", ("body_captcha", "status_403")))
+        # Only the first `var dd={` counts: a later object does not override it.
+        second = body.replace("var dd={'rt':'c',", "var dd={'x':'y'};var dd={'rt':'c',")
+        self.assertEqual(self.detect(403, None, second),
+                         ("access_denied", ("body_captcha", "status_403")))
+
+    def test_pathological_datadome_body_is_linear(self):
+        result = subprocess.run([sys.executable, "-c", _PATHOLOGICAL_DD, str(PROBE_PATH)],
+                                capture_output=True, text=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertLess(float(result.stdout.strip()), 2.0)
 
 
 if __name__ == "__main__":

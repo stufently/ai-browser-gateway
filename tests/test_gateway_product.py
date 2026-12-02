@@ -367,3 +367,64 @@ class ProductTests(unittest.TestCase):
             raise RuntimeError('broken adapter')
         with self.assertRaisesRegex(RuntimeError, 'broken adapter'):
             run_product(ProductRequest('https://a.test'), fetch)
+
+
+class M32VendorRoutingTests(unittest.TestCase):
+    """AWS WAF/DataDome captcha goes to a person; the AWS challenge to a browser."""
+
+    def ladder(self, first, **request):
+        calls = []
+
+        def fetch(step, budget):
+            calls.append(step.provider)
+            return ProviderReply(first if len(calls) == 1 else page(provider=step.provider))
+
+        result = run_product(ProductRequest('https://waf.invalid', **request), fetch)
+        return calls, result
+
+    def test_captcha_on_403_and_405_needs_a_person(self):
+        for status in (403, 405):
+            with self.subTest(status=status):
+                reply = page(status=status, challenge=C.captcha, text='')
+                self.assertEqual(accept_page(reply), (False, F.interactive_challenge))
+                self.assertEqual(accept_page(reply, 'actual'), (False, F.interactive_challenge))
+                calls, result = self.ladder(reply, egress_profiles=('proxy',))
+                self.assertEqual(calls, ['curl_cffi'])
+                self.assertEqual((result.ok, result.step, result.error_type),
+                                 (False, Step.human, F.interactive_challenge))
+                self.assertEqual([a.next_step for a in result.attempts], [Step.human])
+
+    def test_aws_challenge_202_goes_to_the_browser(self):
+        reply = page(status=202, challenge=C.javascript_required, text='')
+        self.assertEqual(accept_page(reply), (False, F.javascript_required))
+        calls, result = self.ladder(reply)
+        self.assertTrue(result.ok)
+        self.assertEqual(calls, ['curl_cffi', 'patchright'])
+        self.assertEqual([a.next_step for a in result.attempts], [Step.browser, Step.stop])
+
+    def test_datadome_device_check_403_goes_to_the_browser(self):
+        reply = page(status=403, challenge=C.suspected, text='')
+        self.assertEqual(accept_page(reply), (False, F.http_403))
+        calls, result = self.ladder(reply)
+        self.assertEqual(calls, ['curl_cffi', 'patchright'])
+        self.assertEqual([a.next_step for a in result.attempts], [Step.browser, Step.stop])
+
+    def test_captcha_on_other_4xx_keeps_its_old_route(self):
+        self.assertEqual(accept_page(page(status=429, challenge=C.captcha)), (False, F.http_429))
+        for status in (400, 401, 404):
+            with self.subTest(status=status):
+                self.assertEqual(accept_page(page(status=status, challenge=C.captcha)),
+                                 (False, F.content_mismatch))
+        calls, result = self.ladder(page(status=404, challenge=C.captcha, text=''))
+        self.assertEqual(calls, ['curl_cffi'])
+        self.assertEqual((result.ok, result.step, result.error_type),
+                         (False, Step.give_up, F.content_mismatch))
+        calls, result = self.ladder(page(status=429, challenge=C.captcha, text=''))
+        self.assertEqual(calls, ['curl_cffi'])
+        self.assertEqual(result.error_type, F.http_429)
+
+    def test_405_without_captcha_is_still_a_mismatch(self):
+        for challenge in (C.none, C.suspected, C.javascript_required):
+            with self.subTest(challenge=challenge):
+                expected = F.javascript_required if challenge == C.javascript_required else F.content_mismatch
+                self.assertEqual(accept_page(page(status=405, challenge=challenge)), (False, expected))
