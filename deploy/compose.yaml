@@ -28,13 +28,17 @@ services:
       ABG_PROVIDER_NETWORK: ${ABG_PROVIDER_NETWORK:-}
     volumes:
       - ${ABG_RELEASE}:${ABG_RELEASE}:ro
-      - /var/run/docker.sock:/var/run/docker.sock
+      - ${ABG_DOCKER_SOCK:-/var/run/docker.sock}:/var/run/docker.sock
       - ${ABG_TOKEN_FILE}:/run/abg/token:ro
       - ${ABG_PROFILES_FILE}:/run/abg/proxies.toml:ro
+    # /health plus Docker socket self-heal: three probes in a row with the
+    # Docker API unreachable (stale socket inode after a dockerd restart under
+    # live-restore) send SIGTERM to PID 1; unless-stopped starts the container
+    # again with a fresh socket bind. See gateway/healthcheck.py.
     healthcheck:
-      test: ["CMD", "python3", "-c", "import json,urllib.request; d=json.load(urllib.request.urlopen('http://127.0.0.1:8765/health', timeout=4)); raise SystemExit(0 if isinstance(d, dict) and d.get('ok') is True else 1)"]
+      test: ["CMD", "python3", "-m", "gateway.healthcheck"]
       interval: 30s
-      timeout: 5s
+      timeout: 10s
       retries: 3
     command: ["python3", "-m", "gateway.service"]
 
