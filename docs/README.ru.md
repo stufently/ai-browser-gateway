@@ -223,8 +223,11 @@ shutdown removes running providers while draining and finishes sooner.
 
 ## M12b deployed service
 
-Since 2026-12-02 stand-host runs release `75737eab452dd0dd9880db5a547d851d4d238154`
-(image `abg-runtime:75737eab452d`, CHANGELOG 0.1.10: M30 dependency refresh,
+Since 2026-12-05 stand-host runs release `11c8f42d20742fac0bed63e50a3c74a7087e7a4c`
+(same image `abg-runtime:75737eab452d`; adds the Docker socket self-heal
+healthcheck, CHANGELOG 2026-12-05; configuration before it is kept as
+`compose.env.pre-sockheal`). Before that, since 2026-12-02, it ran release
+`75737eab452dd0dd9880db5a547d851d4d238154` (image `abg-runtime:75737eab452d`, CHANGELOG 0.1.10: M30 dependency refresh,
 M31 client hints, M32 AWS WAF and DataDome detection; configuration before it
 is kept as `compose.env.pre-0.1.10`, and the provider images it replaced are
 tagged `*-pre-0.1.10`). The rollback is release
